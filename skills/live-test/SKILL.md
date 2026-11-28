@@ -78,6 +78,10 @@ Record a video ONLY when the user asks for one (a video, a recording, a clip, "s
 - `format:"gif"` for a small looping clip. About 28 fps, no sound; works with the window hidden and the monitor off, but NOT with the Windows session locked (the game drops to ~1-2 fps). If the result has a `warning`, tell the user (e.g. ask them to unlock the PC) instead of sending a choppy video as if it were fine.
 - Give the file to the user (send it as a file when the chat can, else say its path).
 
+## Skins
+
+`skin {path:"...png"}` puts a classic skin (no cape) on your test player, for videos and screenshots; it is kept across rejoins. `target:"<bot>"` dresses a bot. A server started before the mod was added needs `dev_cycle {restartServer:true}`.
+
 ## Second player: bots
 
 Only one real client per session can join a server (all clients share one Microsoft account). For multiplayer logic, `bot` adds GameTest simulated players next to your client: to the scripts they are real `Player`s (they can be hit, die, carry items, chat, run commands).

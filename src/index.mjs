@@ -22,6 +22,7 @@ import { z } from 'zod';
 import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createRecorder } from './record.mjs';
 import { resizeGameWindow } from './window.mjs';
+import { installSkinMod, writeSkin } from './skin.mjs';
 import { createDebugger } from './debugger.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -47,7 +48,7 @@ let PROJECT_SET = false;
 const PROJECT_DIR_FROM = process.env.CLAUDE_PROJECT_DIR ? "CLAUDE_PROJECT_DIR" : "the working directory";
 const USER_DIR = expandEnv(process.env.BEDMCP_HOME || '%USERPROFILE%\\.bedmcp');
 const PROJECT_FILES = ['bedmcp.json', '.bedmcp.json'];
-const MACHINE_KEYS = ['bedd', 'beddHome', 'stateDir', 'slot', 'maxClients', 'slotIdleMinutes', 'exclusiveSignaling', 'worldMode', 'hotMod', 'bots', 'language'];
+const MACHINE_KEYS = ['bedd', 'beddHome', 'stateDir', 'slot', 'maxClients', 'slotIdleMinutes', 'exclusiveSignaling', 'worldMode', 'hotMod', 'bots', 'skins', 'language'];
 const CONFIG_SOURCES = [];
 
 function findProjectFile(dir) {
@@ -721,6 +722,8 @@ async function serverStart({ timeoutMs = 180000 } = {}) {
     const backup = /copied fresh/.test(synced ?? '') ? null : backupWorld(s);
     const packsOn = [enablePacks(s), enableVariantPacks(s)].filter(Boolean).join('; ') || null;
     try { installBotPack(s); } catch (e) { log('bot pack:', e.message); }
+    // Never into the project itself (like the bot pack); off with "skins": false.
+    if (cfg.skins !== false && !samePath(SOURCE_DIR, s.dir)) { try { installSkinMod(s.dir); } catch (e) { log('skin mod:', e.message); } }
     const out = await bedd(['server', 'start', s.name, '--json', '--timeout', String(Math.round(timeoutMs / 1000))], timeoutMs + 30000);
     const info = jsonOut(out, '{', '}') ?? {};
     // Be.D.D. returns once its endpoint listens; the level may still be finishing.
@@ -1134,6 +1137,24 @@ async function launch() {
 // Join, answering the "download the resource packs?" prompt that texturepack-required raises after
 // the cached pack was deleted (Be.D.D.'s join answers the trust prompts but not this one).
 const PACK_PROMPT = /button "([^"]*(Download( all| &)?|Descargar todo|Baixar tudo|Tout télécharger|Télécharger|Alle herunterladen|Herunterladen|Scarica tutto|Scarica|Скачать все|Скачать|すべてダウンロード|ダウンロード|全部下载|下载)[^"]*)" \[(e\d+)\]/i;
+// The server mod BedmcpSkin sends a classic skin to everyone (the client's own comes from the account).
+async function applySkin(target, path, slim) {
+  const s = await srv();
+  const w = writeSkin(s.dir, path, { slim });
+  const notLoaded = 'the test server has not loaded the BedmcpSkin mod (it is installed at server start: dev_cycle {restartServer:true}; it needs LeviLamina 26.60.x and the "skins" setting on)';
+  let out;
+  try { out = await serverCommand(`bedmcpskin ${target} ${w.name}${w.slim ? ' true' : ''}`, { waitMs: 3000 }); }
+  catch (e) { throw /unknown command|syntax error/i.test(e.message) ? new Error(`${notLoaded}. ${e.message}`) : e; }
+  if (!/success=true/.test(out)) throw new Error(out);
+  return { ...w, set: out.split('\n').slice(1).join(' ').trim() };
+}
+// A skin set with the skin tool lasts until the player leaves: send it again once back in the world.
+async function reapplySkin(world) {
+  if (!me.skin || !me.player || !world?.inLevel) return null;
+  try { await applySkin(`"${me.player}"`, me.skin.path, me.skin.slim); return 'skin sent again'; }
+  catch (e) { return `the skin was not sent again: ${e.message}`; }
+}
+
 async function joinServer({ host, port, timeoutMs = 120000 } = {}) {
   const own = !host && !port;
   if (own) { host = HOST; port = (await srv()).port; }
@@ -1386,7 +1407,9 @@ reg('game_status', 'Is this session\'s client up, in a world, connected where, w
 });
 reg('game_join', 'Join a server (default: this session\'s server). Waits until in the world. Leaving and rejoining with the same running client works (and reloads its resource packs).', { host: z.string().optional(), port: num.optional() }, async (a) => {
   const r = await joinServer(a);
-  return text({ join: r, world: await waitInLevel(30000) });
+  const world = await waitInLevel(30000);
+  const skin = !a.host && !a.port ? await reapplySkin(world) : null;
+  return text({ join: r, world, ...(skin ? { skin } : {}) });
 });
 reg('session_stop', 'End this session\'s testing: close its game client and stop its server cleanly.', {}, async () => {
   const out = {};
@@ -1474,6 +1497,8 @@ reg('dev_cycle', 'The test loop in one call on this session\'s own client and se
     }
     stamp(`join: ${JSON.stringify(j)}`);
     const w = await waitInLevel(60000); stamp(`inLevel=${w?.inLevel} pos=${JSON.stringify(w?.player?.eye)}`);
+    const skin = await reapplySkin(w);
+    if (skin) stamp(skin);
     await sleep(500);
     const errs = readLog(s.dir).slice(fromSeq).filter((l) => /ERROR|error|Exception/.test(l.line)).map((l) => l.line);
     if (errs.length) steps.push('server errors since join:', ...errs.slice(-30));
@@ -1530,6 +1555,20 @@ async function setWindowSize(g, width, height) {
   await sleep(500); // the game resizes its swap chain on the next frames
   return `${got.width}x${got.height}`;
 }
+reg('skin', 'Give a player on this session\'s test server a classic skin from a PNG (64x64 or 64x32), seen by everyone including the player itself; no cape. Your own client (default) keeps it across rejoins in this session; reset:true stops that (the account skin comes back at the next join). slim is detected from the PNG when omitted. Server-side only: the account and the game files are not changed.', {
+  path: z.string().optional().describe('the skin PNG file'),
+  slim: z.boolean().optional(),
+  target: z.string().optional().describe('another player or bot name; default: this session\'s player'),
+  reset: z.boolean().optional(),
+}, async ({ path, slim, target: who, reset }) => {
+  if (reset) { me.skin = null; saveMe(); return text('no skin kept: the next join shows the account skin'); }
+  if (!path) throw new Error('skin: pass path (a PNG) or reset:true');
+  const file = resolve(path);
+  const t = who ? `"${who.replace(/"/g, '')}"` : await target();
+  const r = await applySkin(t, file, slim);
+  if (!who) { me.skin = { path: file, slim: r.slim }; saveMe(); }
+  return text(r);
+});
 reg('window_size', 'Set the size this session\'s game renders at (its hidden window\'s inner size), e.g. 1920x1080 or 1280x720 for 16:9 videos and screenshots. It stays while the game runs (a restart may bring back the default size). The window loses its title bar (it is off screen anyway).', { width: num, height: num }, async ({ width, height }) => {
   const g = await findGame();
   if (!g) throw new Error('this session\'s game is not running: game_launch or dev_cycle first');

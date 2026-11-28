@@ -7,6 +7,9 @@ scripts/out-*
 # Build caches of the client mod (mod/bin is the built mod and is kept)
 mod/build/
 mod/.xmake/
+mod-server/build/
+mod-server/.xmake/
+mod-server/*.log
 # Local helper scripts for one project
 scripts/hud.sh
 # Notes about this PC's own install

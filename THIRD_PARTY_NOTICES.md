@@ -80,6 +80,12 @@ OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## The server mod (mod-server/bin/BedmcpSkin/BedmcpSkin.dll)
+
+Built from `mod-server/src` (MIT) and loaded into the test servers only. Like the client mod it uses
+**LeviLamina**'s headers and links to its DLL (LGPL-3.0, as above; LeviLamina is not included), and
+contains code from EnTT's headers (MIT, notice above) through them.
+
 ## Trademarks
 
 Minecraft is a trademark of Mojang Synergies AB. bedmcp is not affiliated with Mojang or Microsoft.

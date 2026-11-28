@@ -116,6 +116,7 @@ points to one file instead):
 | `stateDir` | `%USERPROFILE%\.bedd\bedmcp` (sessions, locks, world backups) |
 | `maxClients` | `3` parallel sessions |
 | `language` | the game's own (e.g. `en_US`): the client's language, written to its options.txt before each launch; `game_launch {language}` sets it per session |
+| `skins` | `true`: the BedmcpSkin server mod (for the `skin` tool) goes into the test servers (LeviLamina 26.60.x) |
 | `slotIdleMinutes` | `60`: a session idle this long with no client running loses its slot to a session that needs one (chats left open in the background keep their MCP alive) |
 | `server` | `{ "name": "bedmcp", "port": 19140 }`; slot N uses `bedmcp-N` and port 19140 + 2(N-1) |
 | `hotMod` | `true` (BedmcpHot, below) |
@@ -243,6 +244,14 @@ use with the .NET Framework's `csc.exe`. Be.D.D. keeps a game silent until its s
 the Be.D.D. manager window, so turn it on there first (the game then also plays on the speakers);
 `record` warns when the sound is off or nothing was heard.
 The skill tells Claude to record only when the user asks for a video.
+
+## Skins
+
+`skin {path}` gives your player on the test server a classic skin from a PNG (64x64 or 64x32), seen
+by everyone, you included, with no cape. The game takes your own skin from the Microsoft account, so
+files on the client do not change it; a small LeviLamina server mod (`mod-server/`, installed into
+the test servers at start) sends it instead. It is kept across rejoins in the session. Nothing on your
+account changes. `target` sets it on a bot or another player.
 
 ## Limits
 
