@@ -75,6 +75,8 @@ Record a video ONLY when the user asks for one (a video, a recording, a clip, "s
 - `record {action:"start", seconds:60}`, then act (`move`, `ui_click`, `bot`, `dev_cycle` ...), then `record {action:"stop"}`: records what you do. For a scripted run of inputs, prefer one `sequence {record:true, steps:[...]}`: no gaps between your tool calls in the video.
 - 16:9 video: `record {..., size:"1920x1080", maxWidth:1920}` (or `window_size` first); the default window is 1024x722. The size comes back after a client restart in this session.
 - Sound: `audio:true` (MP4) records the game's own sound only. Be.D.D. keeps the game silent: the user must turn its sound on in the Be.D.D. manager window first; pass on any `soundOff` or silent `warning`.
+- Camera: never jump with a bare `look` while recording. Use `look {yaw, pitch, durationMs}` or `look {points:[{yaw,pitch,ms},...]}` (also as a `sequence` step), with `move:{z:1}` to walk and `hold:"attack"` to mine while turning; `look_at` steps take `durationMs`. `walk_to` turns at once: for smooth walking use `look` with `move`. Close every screen first (a `warning` about the look op means the turn is stepped).
+- Vibrant Visuals: `game_launch {graphics:"vibrant"}`, then `dev_cycle {restartServer:true}` if the server was already running.
 - `format:"gif"` for a small looping clip. About 28 fps, no sound; works with the window hidden and the monitor off, but NOT with the Windows session locked (the game drops to ~1-2 fps). If the result has a `warning`, tell the user (e.g. ask them to unlock the PC) instead of sending a choppy video as if it were fine.
 - Give the file to the user (send it as a file when the chat can, else say its path).
 

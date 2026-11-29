@@ -116,6 +116,7 @@ points to one file instead):
 | `stateDir` | `%USERPROFILE%\.bedd\bedmcp` (sessions, locks, world backups) |
 | `maxClients` | `3` parallel sessions |
 | `language` | the game's own (e.g. `en_US`): the client's language, written to its options.txt before each launch; `game_launch {language}` sets it per session |
+| `graphics` | unset (the slot keeps its own): `vibrant` starts the client with Vibrant Visuals and sets `disable-client-vibrant-visuals=false` on the test server (over the project's value); `default` puts back the slot's earlier mode. Also allowed in `bedmcp.json`; `game_launch {graphics}` sets it per session. The client setting stays in that slot until changed |
 | `skins` | `true`: the BedmcpSkin server mod (for the `skin` tool) goes into the test servers (LeviLamina 26.60.x) |
 | `slotIdleMinutes` | `60`: a session idle this long with no client running loses its slot to a session that needs one (chats left open in the background keep their MCP alive) |
 | `server` | `{ "name": "bedmcp", "port": 19140 }`; slot N uses `bedmcp-N` and port 19140 + 2(N-1) |
@@ -244,6 +245,12 @@ use with the .NET Framework's `csc.exe`. Be.D.D. keeps a game silent until its s
 the Be.D.D. manager window, so turn it on there first (the game then also plays on the speakers);
 `record` warns when the sound is off or nothing was heard.
 The skill tells Claude to record only when the user asks for a video.
+
+For camera moves that do not look robotic, `look {yaw, pitch, durationMs}` eases in and out and
+`look {points:[{yaw, pitch, ms}, ...]}` follows a smooth curve; `move` walks and `hold` keeps attack or
+use pressed during the turn. The same forms work as a `sequence` step. They turn with relative mouse
+movement, so they need the game to hold the mouse (no screen open); otherwise they fall back to the
+`look` op, which looks stepped, and say so. `walk_to` still turns at once.
 
 ## Skins
 

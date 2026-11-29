@@ -23,6 +23,7 @@ import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/ty
 import { createRecorder } from './record.mjs';
 import { resizeGameWindow } from './window.mjs';
 import { installSkinMod, writeSkin } from './skin.mjs';
+import { cameraPath, followPath, mouseSteps } from './camera.mjs';
 import { createDebugger } from './debugger.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -48,7 +49,7 @@ let PROJECT_SET = false;
 const PROJECT_DIR_FROM = process.env.CLAUDE_PROJECT_DIR ? "CLAUDE_PROJECT_DIR" : "the working directory";
 const USER_DIR = expandEnv(process.env.BEDMCP_HOME || '%USERPROFILE%\\.bedmcp');
 const PROJECT_FILES = ['bedmcp.json', '.bedmcp.json'];
-const MACHINE_KEYS = ['bedd', 'beddHome', 'stateDir', 'slot', 'maxClients', 'slotIdleMinutes', 'exclusiveSignaling', 'worldMode', 'hotMod', 'bots', 'skins', 'language'];
+const MACHINE_KEYS = ['bedd', 'beddHome', 'stateDir', 'slot', 'maxClients', 'slotIdleMinutes', 'exclusiveSignaling', 'worldMode', 'hotMod', 'bots', 'skins', 'language', 'graphics'];
 const CONFIG_SOURCES = [];
 
 function findProjectFile(dir) {
@@ -71,6 +72,7 @@ function projectOf(layer, baseDir) {
     world: layer.world,
     variants: legacy ? layer.server.variants : layer.variants,
     serverProperties: layer.serverProperties,
+    graphics: layer.graphics,
   };
 }
 function loadConfig() {
@@ -105,7 +107,7 @@ function loadConfig() {
     if (fallback?.root && (env || inside(PROJECT_DIR, fallback.root) || samePath(PROJECT_DIR, join(here, '..')))) project = fallback;
   }
   project ??= { root: PROJECT_DIR };
-  return { ...machine, server: { ...machine.server, sourceDir: project.root, variants: project.variants }, build: project.build, resourcePacks: project.resourcePacks, behaviorPacks: project.behaviorPacks, world: project.world, serverProperties: project.serverProperties };
+  return { ...machine, server: { ...machine.server, sourceDir: project.root, variants: project.variants }, build: project.build, resourcePacks: project.resourcePacks, behaviorPacks: project.behaviorPacks, world: project.world, serverProperties: project.serverProperties, graphics: project.graphics ?? machine.graphics };
 }
 let cfg, CONFIG_ERROR = null;
 try { cfg = loadConfig(); } catch (e) { CONFIG_ERROR = e.message; cfg = { server: { sourceDir: PROJECT_DIR } }; }
@@ -469,7 +471,7 @@ function applyProject(dir) {
   PROJECT_DIR = d;
   let next;
   try { next = loadConfig(); } catch (e) { PROJECT_DIR = prev; loadConfig(); throw new Error(`project ${d}: ${e.message}`); }
-  cfg = { ...cfg, server: { ...cfg.server, sourceDir: next.server.sourceDir, variants: next.server.variants }, build: next.build, resourcePacks: next.resourcePacks, behaviorPacks: next.behaviorPacks, world: next.world, serverProperties: next.serverProperties };
+  cfg = { ...cfg, server: { ...cfg.server, sourceDir: next.server.sourceDir, variants: next.server.variants }, build: next.build, resourcePacks: next.resourcePacks, behaviorPacks: next.behaviorPacks, world: next.world, serverProperties: next.serverProperties, graphics: next.graphics };
   CONFIG_ERROR = null;
   SOURCE_DIR = resolve(expandEnv(cfg.server.sourceDir ?? PROJECT_DIR));
   VARIANTS = cfg.server.variants && Object.keys(cfg.server.variants).length ? cfg.server.variants : null;
@@ -619,6 +621,8 @@ function syncLevel(s, { replace = false, fresh = false, userUp = [] } = {}) {
   if (ws) set('level-name', ws.name);
   for (const [k, v] of Object.entries(cfg.serverProperties ?? {})) set(k, String(v));
   if (vr) for (const [k, v] of Object.entries(vr.properties ?? {})) set(k, String(v));
+  // Vibrant Visuals asked for: BDS turns them off for clients unless told otherwise.
+  if (graphics() === 'vibrant') set('disable-client-vibrant-visuals', 'false');
   for (const [k, v] of propsOf(OVERLAY)) if (!/^server-(port|portv6|udp-ports)$/.test(k)) set(k, v);
   set('server-port', String(s.port));
   set('server-portv6', String(s.port + 1));
@@ -1079,22 +1083,49 @@ async function hotReload(action = 'ping', timeoutMs = 20000) {
   throw new Error(`BedmcpHot did not answer "${action}" within ${timeoutMs} ms (is the game running with the mod loaded?)`);
 }
 
-// The game's language (options.txt game_language, e.g. en_US), read at start: set before a launch.
-// 1.26.60's settings have no language option. Returns true when a file changed.
-async function setClientLanguage(lang) {
+// The options.txt of every account of this slot's client.
+async function clientOptionFiles() {
   const data = await clientDataDir();
   let users = [];
   try { users = readdirSync(join(data, 'Users')).filter((d) => d !== 'Shared'); } catch {}
+  return users.map((u) => join(data, 'Users', u, 'games', 'com.mojang', 'minecraftpe', 'options.txt'));
+}
+async function getClientOption(key) {
+  for (const f of await clientOptionFiles()) {
+    try { const m = readFileSync(f, 'utf8').match(new RegExp(`^${key}:(.*?)\r?$`, 'm')); if (m) return m[1]; } catch {}
+  }
+  return null;
+}
+// A setting of the game's options.txt (read at start: set before a launch). Returns true when a file changed.
+async function setClientOption(key, value) {
   let changed = false;
-  for (const u of users) {
-    const f = join(data, 'Users', u, 'games', 'com.mojang', 'minecraftpe', 'options.txt');
+  for (const f of await clientOptionFiles()) {
     let txt;
     try { txt = readFileSync(f, 'utf8'); } catch { continue; }
-    const line = `game_language:${lang}`;
-    const next = /^game_language:.*$/m.test(txt) ? txt.replace(/^game_language:.*$/m, line) : `${txt.replace(/\s*$/, '')}\n${line}\n`;
+    const line = `${key}:${value}`, re = new RegExp(`^${key}:.*$`, 'm');
+    const next = re.test(txt) ? txt.replace(re, line) : `${txt.replace(/\s*$/, '')}\n${line}\n`;
     if (next !== txt) { writeFileSync(f, next); changed = true; }
   }
   return changed;
+}
+
+// The language (game_language, e.g. en_US; 1.26.60's settings have no language option) and the
+// graphics this session or the config asks for; unset leaves the slot's own setting.
+// graphics_mode 2 is Vibrant Visuals. "default" puts back the mode the slot had before (0, what a
+// slot that never changed graphics has, when unknown).
+const VIBRANT_MODE = '2';
+function graphics() { return me.graphics ?? cfg.graphics; }
+async function setClientSettings() {
+  const lang = me.language ?? cfg.language;
+  if (lang) await setClientOption('game_language', lang).catch((e) => log('language:', e.message));
+  if (!graphics()) return;
+  try {
+    if (graphics() === 'vibrant') {
+      const was = await getClientOption('graphics_mode');
+      if (was !== null && was !== VIBRANT_MODE) { me.graphicsWas = was; saveMe(); }
+      await setClientOption('graphics_mode', VIBRANT_MODE);
+    } else await setClientOption('graphics_mode', me.graphicsWas ?? '0');
+  } catch (e) { log('graphics:', e.message); }
 }
 
 // ---------------------------------------------------------------- game flows
@@ -1106,8 +1137,7 @@ async function launch() {
   if (!name) { await bedd(['instance', 'clone', '--slot', String(slot)], 900000); name = await slotInstance(slot); }
   game.instance = name;
   if (name) { await linkLocalPacks().catch((e) => log('local packs:', e.message)); await syncPacks().catch(() => {}); await installHotMod().catch((e) => log('hot mod:', e.message)); }
-  const lang = me.language ?? cfg.language;
-  if (name && lang) await setClientLanguage(lang).catch((e) => log('language:', e.message));
+  if (name) await setClientSettings();
   let configured = false;
   try { if (name) { await ensureWorldMode(name); configured = true; } } catch { /* the mod is installed by the first launch */ }
   let info = await start();
@@ -1117,7 +1147,7 @@ async function launch() {
     await linkLocalPacks().catch((e) => log('local packs:', e.message));
     await installHotMod().catch((e) => log('hot mod:', e.message));
     await ensureWorldMode(info.instance).catch(() => false);
-    if (lang) await setClientLanguage(lang).catch(() => {});
+    await setClientSettings();
     await bedd(['stop', info.instance]).catch(() => {});
     info = await start();
   } else if (!configured && (await ensureWorldMode(info.instance).catch(() => false))) {
@@ -1380,16 +1410,26 @@ reg('world_import', 'Replace this session\'s server world with the project\'s cu
 // --- client lifecycle
 reg('game_launch', 'Start (or reuse) this session\'s background Minecraft client (Be.D.D., its own slot). The first time a slot is used it clones the base instance (~800 MB, a minute or two).', {
   language: z.string().regex(/^[a-z]{2}_[A-Z]{2}$/).optional().describe('the game\'s language, e.g. en_US or es_ES; kept for this session (later launches and dev_cycle use it). A running game with another language is restarted'),
-}, async ({ language }) => {
+  graphics: z.enum(['vibrant', 'default']).optional().describe('"vibrant" starts the game with Vibrant Visuals and lets this session\'s server allow them (read at server start); "default" goes back. Kept for this session; a running game is restarted'),
+}, async ({ language, graphics: wanted }) => {
   const g = await findGame();
-  if (language && language !== me.language) {
-    me.language = language; saveMe();
-    if (g) { await stopClient(); const info = await launch(); await waitTitle(); return text({ restarted: `for language ${language}`, ...info, token: undefined }); }
+  const changed = [];
+  if (language && language !== me.language) { me.language = language; changed.push(`language ${language}`); }
+  if (wanted && wanted !== me.graphics) { me.graphics = wanted; changed.push(`graphics ${wanted}`); }
+  if (changed.length) saveMe();
+  // A server that started without the setting keeps Vibrant Visuals off until it starts again.
+  let serverNote;
+  if (graphics() === 'vibrant') {
+    const s = await srv();
+    let props = '';
+    try { props = readFileSync(join(s.dir, 'server.properties'), 'utf8'); } catch {}
+    if (!/^disable-client-vibrant-visuals=false/m.test(props)) serverNote = 'this session\'s server allows Vibrant Visuals from its next start: if it is already running, dev_cycle {restartServer:true}';
   }
-  if (g) return text({ alreadyRunning: true, ...g, token: undefined });
+  if (g && !changed.length) return text({ alreadyRunning: true, ...g, token: undefined, serverNote });
+  if (g) await stopClient();
   const info = await launch();
   await waitTitle();
-  return text({ ...info, token: undefined });
+  return text({ ...(g ? { restarted: `for ${changed.join(' and ')}` } : {}), ...info, token: undefined, serverNote });
 });
 reg('game_stop', 'Close this session\'s game client.', {}, async () => {
   if (!(await findGame())) return text('not running');
@@ -1625,7 +1665,71 @@ reg('interact_block', 'Use a block like a player would (right click): teleport n
   try { view = (await call('ui', { timeoutMs: 2000 })).view; } catch (e) { view = e.message; }
   return text(`${tp}\nlooked at ${c.x} ${c.y} ${c.z} (yaw ${yaw.toFixed(1)}, pitch ${pitch.toFixed(1)})\n${button}: ${JSON.stringify(b.block ?? b.error ?? b.held)}\n\n${view}`);
 });
-reg('look', 'Turn the client camera to yaw/pitch (degrees; yaw 0 = +Z, 90 = -X; pitch -90 = up).', { yaw: num, pitch: num }, async (a) => text(await call('look', a)));
+// Turns at once, or along a smooth path when durationMs or points are given, optionally walking and
+// holding a button meanwhile.
+const LOOK_MAX_MS = 60000;
+// One relative mouse movement, without the raw op's default pauses (~60 ms).
+const mouseMove = (dx, dy) => call('raw', { action: 'move', dx, dy, settleMs: 0, afterMs: 0, holdMs: 50 });
+const turned = (from, to) => ((((to - from) % 360) + 540) % 360) - 180;
+// What one mouse count turns the camera (it follows the game's sensitivity and invert settings):
+// move one count, read it, move back. null when the game does not hold the mouse (a screen is open).
+let mouseScale = null;
+async function mouseDegrees() {
+  const { rot, world } = await myEye();
+  if (!world.mouseGrabbed) return null;
+  if (mouseScale?.pid === game.pid) return mouseScale;
+  const dy = rot.pitch > 0 ? -1 : 1; // toward the horizon: pitch stops at straight up and down
+  await mouseMove(1, dy); await sleep(120);
+  const after = (await myEye()).rot;
+  await mouseMove(-1, -dy); await sleep(120);
+  const yaw = turned(rot.yaw, after.yaw), pitch = (after.pitch - rot.pitch) / dy;
+  if (!(Math.abs(yaw) > 0.001 && Math.abs(yaw) < 5 && Math.abs(pitch) > 0.001 && Math.abs(pitch) < 5)) return null;
+  return (mouseScale = { pid: game.pid, yaw, pitch });
+}
+async function smoothLook({ yaw, pitch, durationMs, points, ease = 'inout', move, hold }, { closeScreens = false } = {}) {
+  if (!points && !durationMs && !move && !hold) {
+    if (yaw !== undefined && pitch !== undefined) return call('look', { yaw, pitch });
+    const { rot } = await myEye();
+    return call('look', { yaw: yaw ?? rot.yaw, pitch: pitch ?? rot.pitch });
+  }
+  const steps = points ?? [{ yaw, pitch, ms: durationMs ?? 800 }];
+  if (!Array.isArray(steps) || !steps.length || steps.some((p) => !(p.ms > 0))) throw new Error('look: points needs a list of {yaw, pitch, ms} with ms > 0');
+  if (move || hold) await clearScreen(closeScreens);
+  const length = steps.reduce((n, p) => n + p.ms, 0);
+  if (length > LOOK_MAX_MS) throw new Error(`look: ${length} ms is longer than ${LOOK_MAX_MS} ms`);
+  const degrees = await mouseDegrees();
+  const { rot } = await myEye();
+  const path = cameraPath(rot, steps, ease);
+  try {
+    if (hold) await pressButton(hold, 'down');
+    if (move) await call('input', { move: { x: move.x ?? 0, z: move.z ?? 0 }, jump: move.jump, sprint: move.sprint, sneak: move.sneak, ttlMs: path.ms + 2000 }); // released below
+    if (!degrees) {
+      const r = await followPath((a) => call('look', a), path);
+      return { ...r, warning: 'turned with the look op (the game does not hold the mouse: is a screen open?): it looks stepped in a video' };
+    }
+    const r = await followPath(mouseSteps(mouseMove, rot, degrees), path, { everyMs: 8 });
+    // The counts land within one of the target: finish exactly, and recalibrate next time if they did not.
+    await sleep(60);
+    const now = (await myEye()).rot;
+    const offBy = +Math.max(Math.abs(turned(now.yaw, r.yaw)), Math.abs(now.pitch - r.pitch)).toFixed(2);
+    if (offBy > 3) mouseScale = null;
+    await call('look', { yaw: r.yaw, pitch: Math.max(-89.9, Math.min(89.9, r.pitch)) });
+    // updates: steps of the path (a slow turn sends no count on some), so a low rate means slow replies.
+    const out = { yaw: r.yaw, pitch: r.pitch, seconds: r.seconds, perSecond: r.perSecond, offBy };
+    return r.perSecond < 20 && path.ms >= 300 ? { ...out, warning: `only ${r.perSecond} camera updates per second: the turn will look stepped in a video` } : out;
+  } finally {
+    if (move) await call('input', { move: { x: 0, z: 0 }, ttlMs: 50 }).catch(() => {});
+    if (hold) await pressButton(hold, 'up').catch(() => {});
+  }
+}
+reg('look', 'Turn the client camera to yaw/pitch (degrees; yaw 0 = +Z, 90 = -X; pitch -90 = up). For videos, turn like a person: durationMs moves there smoothly (ease in and out), or points goes through several angles; move walks and hold keeps a button pressed during the turn.', {
+  yaw: num.optional(), pitch: num.optional(),
+  durationMs: num.optional().describe('turn smoothly over this time (without it and without points: at once)'),
+  points: z.array(z.object({ yaw: num.optional(), pitch: num.optional(), ms: num })).optional().describe('angles to pass through, each ms after the one before (yaw turns the short way: add points for more than 180 degrees)'),
+  ease: z.enum(['inout', 'linear']).optional(),
+  move: z.object({ x: num.optional(), z: num.optional(), jump: z.boolean().optional(), sprint: z.boolean().optional(), sneak: z.boolean().optional() }).optional().describe('walk while turning, as in the move tool (forward is z:1, and follows the camera)'),
+  hold: z.enum(['attack', 'use']).optional().describe('keep this button pressed while turning (e.g. attack to mine)'),
+}, async (a) => text(await smoothLook(a)));
 reg('move', 'Walk with the client for a time: x = strafe (-1..1, +1 = left), z = forward (-1..1). jump/sneak/sprint optional.', { x: num.optional(), z: num.optional(), jump: z.boolean().optional(), sneak: z.boolean().optional(), sprint: z.boolean().optional(), ms: num.optional() }, async ({ x = 0, z: zz = 0, jump, sneak, sprint, ms = 1000 }) => {
   const r = await call('input', { move: { x, z: zz }, jump, sneak, sprint, ttlMs: ms });
   await sleep(ms + 100);
@@ -1748,10 +1852,10 @@ const aim = (from, to) => {
   const d = { x: to.x - from.x, y: to.y - from.y, z: to.z - from.z };
   return { yaw: (Math.atan2(-d.x, d.z) * 180) / Math.PI, pitch: (-Math.atan2(d.y, Math.hypot(d.x, d.z)) * 180) / Math.PI };
 };
-async function lookAt(t) {
+async function lookAt(t, durationMs) {
   const [{ eye }, tgt] = await Promise.all([myEye(), locate(t)]);
   const a = aim(eye, tgt.eye);
-  await call('look', a);
+  await smoothLook({ ...a, durationMs });
   return { ...a, target: tgt.who ?? tgt.at };
 }
 async function walkTo(t, { within = 1.3, sprint = false, timeoutSec = 30, closeScreens = false } = {}) {
@@ -1920,8 +2024,8 @@ async function runStep(st) {
   const v = st[key];
   switch (key) {
     case 'walk_to': return walkTo(v, { within: st.within, sprint: st.sprint, timeoutSec: st.timeoutSec, closeScreens: st.closeScreens ?? seqCloseScreens });
-    case 'look_at': return lookAt(v);
-    case 'look': return call('look', v);
+    case 'look_at': return lookAt(v, st.durationMs);
+    case 'look': return smoothLook(v, { closeScreens: seqCloseScreens });
     case 'attack': return typeof v === 'object' ? clientAttack(v.target, v.count ?? 1, v.gapMs, seqCloseScreens) : clientAttack(st.target, typeof v === 'number' ? v : 1, 450, seqCloseScreens);
     case 'use': { await clearScreen(seqCloseScreens); if (v?.target) await lookAt(v.target); return clickButton('use'); }
     case 'wait': await sleep(Math.min(+v, 120) * 1000); return { waited: +v };
@@ -1939,7 +2043,7 @@ async function runStep(st) {
     case 'events': return { events: (await eventsRead({ filter: typeof v === 'string' ? v : undefined })).events.length };
   }
 }
-reg('sequence', 'Run several steps in a row on this session\'s client, in one call: e.g. walk to A, look at a mob, attack 3 times, wait, screenshot, walk to B, read a form. Steps (one key each): walk_to (target, with optional within/sprint/timeoutSec), look_at (target), look {yaw,pitch}, attack (count, with target; or {target,count}), use (true or {target}), wait (seconds), screenshot ("label"), ui_read, ui_click (ref), key, command (server command), chat (client chat line), bot ({op, ...} as the bot tool), hotbar (slot), jump, move {x,z,ms}, tps. Targets: [x,y,z], a player/bot name, an entity id or a type ("minecraft:zombie"). While it runs, the world journal records what happens: each step returns its events (hurt, die, spawn, pickup ...), and the end lists TPS, server errors and, with record, a video file. Stops at the first failing step unless continueOnError.', {
+reg('sequence', 'Run several steps in a row on this session\'s client, in one call: e.g. walk to A, look at a mob, attack 3 times, wait, screenshot, walk to B, read a form. Steps (one key each): walk_to (target, with optional within/sprint/timeoutSec), look_at (target, with optional durationMs to turn smoothly), look {yaw,pitch} or the look tool\'s smooth form ({yaw,pitch,durationMs} or {points:[...]}, with move and hold to walk or mine while turning), attack (count, with target; or {target,count}), use (true or {target}), wait (seconds), screenshot ("label"), ui_read, ui_click (ref), key, command (server command), chat (client chat line), bot ({op, ...} as the bot tool), hotbar (slot), jump, move {x,z,ms}, tps. Targets: [x,y,z], a player/bot name, an entity id or a type ("minecraft:zombie"). While it runs, the world journal records what happens: each step returns its events (hurt, die, spawn, pickup ...), and the end lists TPS, server errors and, with record, a video file. Stops at the first failing step unless continueOnError.', {
   steps: z.array(z.record(z.any())).min(1).max(100),
   record: z.union([z.boolean(), z.enum(['mp4', 'gif'])]).optional().describe('record the whole sequence as a video (true = mp4)'),
   name: z.string().optional().describe('a short name (video file)'),
