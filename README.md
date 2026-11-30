@@ -258,7 +258,8 @@ movement, so they need the game to hold the mouse (no screen open); otherwise th
 by everyone, you included, with no cape. The game takes your own skin from the Microsoft account, so
 files on the client do not change it; a small LeviLamina server mod (`mod-server/`, installed into
 the test servers at start) sends it instead. It is kept across rejoins in the session. Nothing on your
-account changes. `target` sets it on a bot or another player.
+account changes. `target` sets it on a bot or another player, also sent again after a rejoin (a removed
+bot is forgotten).
 
 ## Limits
 

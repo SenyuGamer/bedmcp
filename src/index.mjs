@@ -1178,11 +1178,21 @@ async function applySkin(target, path, slim) {
   if (!/success=true/.test(out)) throw new Error(out);
   return { ...w, set: out.split('\n').slice(1).join(' ').trim() };
 }
-// A skin set with the skin tool lasts until the player leaves: send it again once back in the world.
+// A skin set with the skin tool is lost when the client leaves (bots' too: the client that joins again
+// gets the default one): send them again once back in the world.
 async function reapplySkin(world) {
-  if (!me.skin || !me.player || !world?.inLevel) return null;
-  try { await applySkin(`"${me.player}"`, me.skin.path, me.skin.slim); return 'skin sent again'; }
-  catch (e) { return `the skin was not sent again: ${e.message}`; }
+  if (!world?.inLevel) return null;
+  const mine = me.skin && me.player ? [[me.player, me.skin]] : [];
+  const notes = [];
+  for (const [name, skin] of [...mine, ...Object.entries(me.otherSkins ?? {})]) {
+    try { await applySkin(`"${name}"`, skin.path, skin.slim); notes.push(name === me.player ? 'skin sent again' : `skin of ${name} sent again`); }
+    catch (e) {
+      // A bot that is gone (removed, or the server restarted) is forgotten.
+      if (name !== me.player && /no (player|targets?) match/i.test(e.message)) { delete me.otherSkins[name]; saveMe(); notes.push(`${name} is not on the server: its skin is no longer kept`); }
+      else notes.push(`the skin of ${name} was not sent again: ${e.message}`);
+    }
+  }
+  return notes.join('; ') || null;
 }
 
 async function joinServer({ host, port, timeoutMs = 120000 } = {}) {
@@ -1595,18 +1605,27 @@ async function setWindowSize(g, width, height) {
   await sleep(500); // the game resizes its swap chain on the next frames
   return `${got.width}x${got.height}`;
 }
-reg('skin', 'Give a player on this session\'s test server a classic skin from a PNG (64x64 or 64x32), seen by everyone including the player itself; no cape. Your own client (default) keeps it across rejoins in this session; reset:true stops that (the account skin comes back at the next join). slim is detected from the PNG when omitted. Server-side only: the account and the game files are not changed.', {
+reg('skin', 'Give a player on this session\'s test server a classic skin from a PNG (64x64 or 64x32), seen by everyone including the player itself; no cape. Skins (yours, the default target, and those of bots set by name) are sent again after a rejoin in this session; reset:true stops that, for target or for yourself (the default skin comes back at the next join). slim is detected from the PNG when omitted. Server-side only: the account and the game files are not changed.', {
   path: z.string().optional().describe('the skin PNG file'),
   slim: z.boolean().optional(),
   target: z.string().optional().describe('another player or bot name; default: this session\'s player'),
   reset: z.boolean().optional(),
 }, async ({ path, slim, target: who, reset }) => {
-  if (reset) { me.skin = null; saveMe(); return text('no skin kept: the next join shows the account skin'); }
+  const name = who?.replace(/"/g, '');
+  // Another player's or a bot's, by name.
+  const other = name && name !== me.player ? name : null;
+  if (reset) {
+    if (other) delete me.otherSkins?.[other]; else me.skin = null;
+    saveMe();
+    return text(`no skin kept for ${other ?? 'your player'}: the next join shows the default one`);
+  }
   if (!path) throw new Error('skin: pass path (a PNG) or reset:true');
   const file = resolve(path);
-  const t = who ? `"${who.replace(/"/g, '')}"` : await target();
-  const r = await applySkin(t, file, slim);
-  if (!who) { me.skin = { path: file, slim: r.slim }; saveMe(); }
+  const r = await applySkin(name ? `"${name}"` : await target(), file, slim);
+  const kept = { path: file, slim: r.slim };
+  if (!other) me.skin = kept;
+  else me.otherSkins = { ...me.otherSkins, [other]: kept };
+  saveMe();
   return text(r);
 });
 reg('window_size', 'Set the size this session\'s game renders at (its hidden window\'s inner size), e.g. 1920x1080 or 1280x720 for 16:9 videos and screenshots. It stays while the game runs (a restart may bring back the default size). The window loses its title bar (it is off screen anyway).', { width: num, height: num }, async ({ width, height }) => {
@@ -1828,7 +1847,13 @@ reg('bot', 'Simulated players (GameTest) on the test server of this session, to 
 }, async (a) => {
   const q = { ...a };
   const t = a.op === 'move' && a.wait ? (a.timeoutSec ?? 20) * 1000 + 5000 : a.op === 'attack' ? 5000 + (a.count ?? 1) * 600 : a.op === 'use' || a.op === 'break' ? 5000 + (a.holdTicks ?? 0) * 50 : 10000;
-  return text(await botCall(q, t));
+  const r = await botCall(q, t);
+  // A removed bot's skin is not sent again.
+  if (a.op === 'remove' && me.otherSkins) {
+    if (!a.name || a.name === 'all') me.otherSkins = {}; else delete me.otherSkins[a.name];
+    saveMe();
+  }
+  return text(r);
 });
 
 // ---------------------------------------------------------------- walking, aiming, sequences

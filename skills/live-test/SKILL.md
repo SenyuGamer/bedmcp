@@ -82,7 +82,7 @@ Record a video ONLY when the user asks for one (a video, a recording, a clip, "s
 
 ## Skins
 
-`skin {path:"...png"}` puts a classic skin (no cape) on your test player, for videos and screenshots; it is kept across rejoins. `target:"<bot>"` dresses a bot. A server started before the mod was added needs `dev_cycle {restartServer:true}`.
+`skin {path:"...png"}` puts a classic skin (no cape) on your test player, for videos and screenshots; it is kept across rejoins. `target:"<bot>"` dresses a bot, also kept until the bot is removed. A server started before the mod was added needs `dev_cycle {restartServer:true}`.
 
 ## Second player: bots
 
