@@ -75,6 +75,7 @@ Record a video ONLY when the user asks for one (a video, a recording, a clip, "s
 - `record {action:"start", seconds:60}`, then act (`move`, `ui_click`, `bot`, `dev_cycle` ...), then `record {action:"stop"}`: records what you do. For a scripted run of inputs, prefer one `sequence {record:true, steps:[...]}`: no gaps between your tool calls in the video.
 - 16:9 video: `record {..., size:"1920x1080", maxWidth:1920}` (or `window_size` first); the default window is 1024x722. The size comes back after a client restart in this session.
 - Sound: `audio:true` (MP4) records the game's own sound only. Be.D.D. keeps the game silent: the user must turn its sound on in the Be.D.D. manager window first; pass on any `soundOff` or silent `warning`.
+- `record` shows a minimized game window again and closes the pause menu first (`before` in the result says so); other open screens stay in the video.
 - Camera: never jump with a bare `look` while recording. Use `look {yaw, pitch, durationMs}` or `look {points:[{yaw,pitch,ms},...]}` (also as a `sequence` step), with `move:{z:1}` to walk and `hold:"attack"` to mine while turning; `look_at` steps take `durationMs`. `walk_to` turns at once: for smooth walking use `look` with `move`. Close every screen first (a `warning` about the look op means the turn is stepped).
 - Vibrant Visuals: `game_launch {graphics:"vibrant"}`, then `dev_cycle {restartServer:true}` if the server was already running.
 - `format:"gif"` for a small looping clip. About 28 fps, no sound; works with the window hidden and the monitor off, but NOT with the Windows session locked (the game drops to ~1-2 fps). If the result has a `warning`, tell the user (e.g. ask them to unlock the PC) instead of sending a choppy video as if it were fine.
@@ -89,6 +90,7 @@ Record a video ONLY when the user asks for one (a video, a recording, a clip, "s
 Only one real client per session can join a server (all clients share one Microsoft account). For multiplayer logic, `bot` adds GameTest simulated players next to your client: to the scripts they are real `Player`s (they can be hit, die, carry items, chat, run commands).
 - `bot {op:"spawn", name:"Rival"}` (next to your player), `move {target:"@client", wait:true}` (`mode:"straight"` when there is no path), `attack {target}`, `interact {target}`, `give {item}`, `use`, `chat`, `command {command:"tp @s ..."}`, `list`, `remove {name:"all"}`.
 - They have no screen (no forms, HUD or client UI) and no player properties; entity taps may not raise `playerInteractWithEntity`. Code that relies on a join flow (e.g. a platform API's player state) may skip them and log errors for them.
+- What a bot wears and holds shows on your client, also when set by `replaceitem` or a script: when either hand changes, the bot pack runs the server mod's `/bedmcpequip <player>` (you can run it too, on any player). Without the mod (not LeviLamina 26.60, or `"skins": false`) the off hand shows only after your client rejoins, and the main hand is shown by switching the bot to the next hotbar slot for one tick (scripts under test can see that tick).
 - With `gamerule pvp false` a bot's hit on a player is refused (the reply says so).
 - The world needs the Beta APIs experiment (`@minecraft/server-gametest` is beta only).
 
@@ -102,6 +104,8 @@ bedmcp reads its project folder once, when it starts (the folder the chat was op
 - To test a branch without touching another session's packs, use a git worktree: it has its own folder, so its own build output (`dist/` ...), and bedmcp treats it as its own project.
 - A worktree usually has no `worlds/` (gitignored): bedmcp then copies the main worktree's world, read only, and `setup_check` says so. Copy a world into the worktree if the branch needs a different one.
 - A project with other variants than the one bedmcp started in: restart the chat in that folder (the variant list is fixed at start).
+- `bedmcp.json` is read again before `build_packs`, `dev_cycle`, `server_start` and `server_restart`: an edit needs no chat restart (server keys apply on the next server start).
+- After a project switch, `game_join` and `dev_cycle` restart the client when its global pack list changed (it is read only at game start), so the earlier project's resource packs are gone.
 
 ## When done
 

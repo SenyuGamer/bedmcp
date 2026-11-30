@@ -370,6 +370,40 @@ system.runInterval(() => {
     }
 }, 1);
 
+// A bot's held items changed by a command or a script (replaceitem, clear, setItem) do not reach
+// the players' clients (seen 2026-11-29 on BDS 26.60): the main hand only when the bot changes
+// hotbar slot, the off hand only when the client rejoins. When the kind of item in either hand
+// changes, bedmcp's server mod (/bedmcpequip) sends both hands to the clients. Without the mod the
+// main hand is switched to the next slot for a tick and back; the off hand then stays unseen. The
+// amount is not watched, so eating or placing does not trigger it.
+const held = new Map(); // name -> { slot, main, off }
+let equipCommand = true; // false once the server mod's command turns out to be missing
+function sendHands(b) {
+    if (!equipCommand) return false;
+    try { return b.dimension.runCommand(`bedmcpequip "${b.name}"`).successCount > 0; } catch { equipCommand = false; return false; }
+}
+system.runInterval(() => {
+    for (const [name, b] of bots) {
+        let slot, main, off;
+        try {
+            if (!b.isValid) { held.delete(name); continue; }
+            slot = b.selectedSlotIndex;
+            main = b.getComponent('minecraft:inventory')?.container?.getItem(slot)?.typeId ?? '';
+            off = b.getComponent('minecraft:equippable')?.getEquipment('Offhand')?.typeId ?? '';
+        } catch { continue; }
+        const before = held.get(name);
+        held.set(name, { slot, main, off });
+        if (!before) continue;
+        const mainChanged = before.slot === slot && before.main !== main;
+        if (!mainChanged && before.off === off) continue;
+        if (sendHands(b) || !mainChanged) continue;
+        const away = (slot + 1) % 9;
+        try { b.selectedSlotIndex = away; } catch { continue; }
+        // Back, unless something else picked a slot meanwhile.
+        system.runTimeout(() => { try { if (b.isValid && b.selectedSlotIndex === away) b.selectedSlotIndex = slot; } catch {} }, 1);
+    }
+}, 2);
+
 system.afterEvents.scriptEventReceive.subscribe((ev) => {
     if (ev.id !== 'bedmcp:bot') return;
     let q;

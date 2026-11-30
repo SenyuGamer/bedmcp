@@ -5,7 +5,7 @@
 // (Verified 2026-11-26 on 1.26.60: MoveWindow to 1920x1080, screenshot op returned 1920x1080.)
 import { execFile } from 'node:child_process';
 
-const PS = String.raw`
+const FIND = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type @"
 using System;
@@ -23,6 +23,8 @@ public static class BedmcpWin {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool r);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   public static IntPtr Find(uint pid) {
     IntPtr found = IntPtr.Zero;
@@ -39,6 +41,8 @@ public static class BedmcpWin {
 "@
 $h = [BedmcpWin]::Find([uint32]$env:BEDMCP_PID)
 if ($h -eq [IntPtr]::Zero) { throw "no game window for pid $env:BEDMCP_PID" }
+`;
+const RESIZE = FIND + String.raw`
 $w = [int]$env:BEDMCP_W; $hh = [int]$env:BEDMCP_H
 $st = [BedmcpWin]::GetWindowLong($h, -16)
 [void][BedmcpWin]::SetWindowLong($h, -16, ($st -band (-bnot 0x00C40000))) # no WS_CAPTION, no WS_THICKFRAME
@@ -53,16 +57,33 @@ for ($i = 0; $i -lt 3; $i++) {
 }
 "{0}x{1}" -f $c.R, $c.B
 `;
+// A minimized game renders (almost) nothing, so a recording comes out still and silent. Shown again
+// without activation (SW_SHOWNOACTIVATE): Be.D.D. keeps it off screen, so nothing appears.
+const RESTORE = FIND + String.raw`
+if ([BedmcpWin]::IsIconic($h)) { [void][BedmcpWin]::ShowWindow($h, 4); Start-Sleep -Milliseconds 300; "restored" } else { "ok" }
+`;
 
-export function resizeGameWindow(pid, width, height) {
+function runPs(script, env) {
   return new Promise((res, rej) => {
-    const env = { ...process.env, BEDMCP_PID: String(pid), BEDMCP_W: String(Math.round(width)), BEDMCP_H: String(Math.round(height)) };
-    const encoded = Buffer.from(PS, 'utf16le').toString('base64');
-    execFile('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { env, windowsHide: true, timeout: 30000 }, (err, stdout, stderr) => {
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    execFile('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { env: { ...process.env, ...env }, windowsHide: true, timeout: 30000 }, (err, stdout, stderr) => {
       const out = String(stdout).trim().split(/\r?\n/).pop() ?? '';
-      const m = out.match(/^(\d+)x(\d+)$/);
-      if (err || !m) return rej(new Error(`window resize failed: ${(String(stderr).trim() || err?.message || out).slice(0, 400)}`));
-      res({ width: Number(m[1]), height: Number(m[2]) });
+      if (err) return rej(new Error((String(stderr).trim() || err.message || out).slice(0, 400)));
+      res(out);
     });
   });
+}
+
+export async function resizeGameWindow(pid, width, height) {
+  let out;
+  try { out = await runPs(RESIZE, { BEDMCP_PID: String(pid), BEDMCP_W: String(Math.round(width)), BEDMCP_H: String(Math.round(height)) }); }
+  catch (e) { throw new Error(`window resize failed: ${e.message}`); }
+  const m = out.match(/^(\d+)x(\d+)$/);
+  if (!m) throw new Error(`window resize failed: ${out.slice(0, 400)}`);
+  return { width: Number(m[1]), height: Number(m[2]) };
+}
+
+// true when the window was minimized and is now shown again.
+export async function restoreGameWindow(pid) {
+  return (await runPs(RESTORE, { BEDMCP_PID: String(pid) })) === 'restored';
 }

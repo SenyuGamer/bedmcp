@@ -21,7 +21,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createRecorder } from './record.mjs';
-import { resizeGameWindow } from './window.mjs';
+import { resizeGameWindow, restoreGameWindow } from './window.mjs';
 import { installSkinMod, writeSkin } from './skin.mjs';
 import { cameraPath, followPath, mouseSteps } from './camera.mjs';
 import { createDebugger } from './debugger.mjs';
@@ -471,6 +471,12 @@ function applyProject(dir) {
   PROJECT_DIR = d;
   let next;
   try { next = loadConfig(); } catch (e) { PROJECT_DIR = prev; loadConfig(); throw new Error(`project ${d}: ${e.message}`); }
+  takeProjectConfig(next);
+  me.project = SOURCE_DIR; PROJECT_SET = true; saveMe();
+  return `project switched to ${SOURCE_DIR} (config: ${CONFIG_SOURCES.at(-1) ?? 'found by looking'})`;
+}
+// The project part of a fresh config (the machine part stays as the MCP started with it).
+function takeProjectConfig(next) {
   cfg = { ...cfg, server: { ...cfg.server, sourceDir: next.server.sourceDir, variants: next.server.variants }, build: next.build, resourcePacks: next.resourcePacks, behaviorPacks: next.behaviorPacks, world: next.world, serverProperties: next.serverProperties, graphics: next.graphics };
   CONFIG_ERROR = null;
   SOURCE_DIR = resolve(expandEnv(cfg.server.sourceDir ?? PROJECT_DIR));
@@ -479,8 +485,13 @@ function applyProject(dir) {
   scanned = null;
   guardProject();
   if (me.variant && !VARIANTS?.[me.variant]) me.variant = null;
-  me.project = SOURCE_DIR; PROJECT_SET = true; saveMe();
-  return `project switched to ${SOURCE_DIR} (config: ${CONFIG_SOURCES.at(-1) ?? 'found by looking'})`;
+}
+// bedmcp.json is read again before the server starts, so an edit made after the chat started
+// (serverProperties, world, packs, build, graphics) applies without restarting the chat. A broken
+// file keeps the settings read before.
+function reloadProjectConfig() {
+  const sources = [...CONFIG_SOURCES];
+  try { takeProjectConfig(loadConfig()); return null; } catch (e) { CONFIG_SOURCES.splice(0, Infinity, ...sources); return `bedmcp.json was not read again (${e.message}): the settings read before stay`; }
 }
 const removeSafely = safeRm;
 // Junctions the project's packs into a server, so every build is live there.
@@ -970,22 +981,29 @@ function findPacks(root, uuid, depth = 9, out = []) {
 // disk every time it leaves a world ("Cargando recursos"). So an RP change only needs leave +
 // rejoin, no client restart (verified 2026-11-17 with a lang change: ~15 s instead of ~60 s).
 // Returns true when the global pack list changed (a running client reads it only at start).
+let packsStalePid = null; // a running client whose global pack list changed after it started (pack_sync)
 async function linkLocalPacks() {
   const data = await clientDataDir();
   const shared = join(data, 'Users', 'Shared', 'games', 'com.mojang', 'development_resource_packs');
   const users = (() => { try { return readdirSync(join(data, 'Users')).filter((d) => d !== 'Shared'); } catch { return []; } })();
   let changed = false;
   const report = [];
-  // Another variant's packs come off the global list (their links stay: unlisted, they do nothing).
-  const mine = new Set(clientPackDirs().map((d) => d.toLowerCase()));
+  // Another variant's packs, and the packs bedmcp linked for an earlier project of this session (a
+  // bedmcp_ link to a folder that is not one of this project's packs), come off the global list
+  // (their links stay: unlisted, they do nothing).
+  const mine = new Set(clientPackDirs().map((d) => d.toLowerCase().replace(/[\\/]+$/, '')));
+  const mineIds = new Set(clientPackDirs().map((d) => readManifest(d)?.header?.uuid).filter(Boolean));
   const others = VARIANTS ? Object.values(VARIANTS).flatMap((v) => variantPackDirs(v)).filter((d) => !mine.has(d.toLowerCase())) : [];
-  const otherIds = new Set(others.map((d) => readManifest(d)?.header?.uuid).filter(Boolean));
+  let linked = [];
+  try { linked = readdirSync(shared).filter((d) => d.startsWith('bedmcp_')).map((d) => linkTarget(join(shared, d))).filter(Boolean); } catch {}
+  others.push(...linked.map((t) => resolve(t)).filter((t) => !mine.has(t.toLowerCase().replace(/[\\/]+$/, ''))));
+  const otherIds = new Set(others.map((d) => readManifest(d)?.header?.uuid).filter((id) => id && !mineIds.has(id)));
   if (otherIds.size) for (const u of users) {
     const f = join(data, 'Users', u, 'games', 'com.mojang', 'minecraftpe', 'global_resource_packs.json');
     let list = [];
     try { list = JSON.parse(readFileSync(f, 'utf8')); } catch { continue; }
     const kept = list.filter((p) => !otherIds.has(p.pack_id));
-    if (kept.length !== list.length) { writeFileSync(f, JSON.stringify(kept, null, 2)); changed = true; report.push(`another variant's packs off for user ${u}`); }
+    if (kept.length !== list.length) { writeFileSync(f, JSON.stringify(kept, null, 2)); changed = true; report.push(`${list.length - kept.length} pack(s) of another variant or project off for user ${u}`); }
   }
   for (const src of clientPackDirs()) {
     const m = readManifest(src);
@@ -1280,6 +1298,7 @@ mcp.server.setNotificationHandler(RootsListChangedNotificationSchema, async () =
 
 // Tools that read the project take an optional `project` folder: it switches this session to it
 // (kept for the session). The switch stops this session's server, which served the old project.
+const RELOAD_CONFIG = new Set(['build_packs', 'dev_cycle', 'server_start', 'server_restart']);
 const PROJECT_TOOLS = new Set(['setup_check', 'server_sessions', 'build_packs', 'dev_cycle', 'server_start', 'server_restart', 'world_import', 'pack_sync']);
 const projectArg = { project: z.string().optional().describe('the project folder to build and test, kept for the session. Pass it when this session works in another folder than the one bedmcp started in (a git worktree, another add-on): bedmcp reads its folder once at start. Switching stops this session\'s server.') };
 async function useProject(p) {
@@ -1296,6 +1315,8 @@ const reg = (name, description, shape, fn) => mcp.tool(name, description, PROJEC
   Object.assign(me, { lastSeen: Date.now(), lastTool: name }); saveMe();
   let switched = null;
   if (args?.project) { try { switched = await useProject(args.project); } catch (e) { return fail(e); } }
+  // Edits to bedmcp.json made after the chat started apply to the next build and server start.
+  if (!switched && RELOAD_CONFIG.has(name) && !CONFIG_ERROR) switched = reloadProjectConfig();
   if (CONFIG_ERROR && name !== 'setup_check') return fail(`bedmcp config error: ${CONFIG_ERROR}. Fix it, then reconnect the MCP (setup_check shows what bedmcp sees).`);
   try {
     const r = await fn(args ?? {});
@@ -1456,10 +1477,23 @@ reg('game_status', 'Is this session\'s client up, in a world, connected where, w
   return text({ running: true, slot: s.slot, instance: g.instance, pid: g.pid, player: me.player, world, connection: conn, server });
 });
 reg('game_join', 'Join a server (default: this session\'s server). Waits until in the world. Leaving and rejoining with the same running client works (and reloads its resource packs).', { host: z.string().optional(), port: num.optional() }, async (a) => {
+  // After a project switch the client still lists the earlier project's packs: the list is read
+  // at game start only, so a changed list means a client restart before joining.
+  let packs = null;
+  const g = !a.host && !a.port ? await findGame() : null;
+  if (g) {
+    const lp = await linkLocalPacks();
+    if (lp.changed || packsStalePid === g.pid) {
+      if ((await worldState().catch(() => null))?.inLevel) await leave().catch(() => {});
+      await stopClient(); await launch(); await waitTitle();
+      packsStalePid = null;
+      packs = `the client's global pack list changed${lp.changed ? ` (${lp.report.replace(/\n/g, '; ')})` : ' (pack_sync)'}: restarted the client before joining`;
+    }
+  }
   const r = await joinServer(a);
   const world = await waitInLevel(30000);
   const skin = !a.host && !a.port ? await reapplySkin(world) : null;
-  return text({ join: r, world, ...(skin ? { skin } : {}) });
+  return text({ ...(packs ? { packs } : {}), join: r, world, ...(skin ? { skin } : {}) });
 });
 reg('session_stop', 'End this session\'s testing: close its game client and stop its server cleanly.', {}, async () => {
   const out = {};
@@ -1468,7 +1502,13 @@ reg('session_stop', 'End this session\'s testing: close its game client and stop
   return text(out);
 });
 reg('game_leave', 'Leave the current world/server and wait for the title screen (a join sent earlier hangs). game_join then comes back with the resource packs re-read from disk.', {}, async () => text(await leave()));
-reg('pack_sync', 'Link the project\'s resource packs into this session\'s client as global packs (if not yet) and delete any downloaded server copy of them. dev_cycle and game_launch already do it.', {}, async () => text(`${(await linkLocalPacks()).report}\n${await syncPacks()}`));
+reg('pack_sync', 'Link the project\'s resource packs into this session\'s client as global packs (if not yet) and delete any downloaded server copy of them; packs of an earlier project of this session come off the list. dev_cycle, game_launch and game_join already do it.', {}, async () => {
+  const lp = await linkLocalPacks();
+  const g = lp.changed ? await findGame() : null;
+  if (g) packsStalePid = g.pid;
+  const restart = g ? '\nthe running client reads its global pack list at start only: game_join (or dev_cycle) restarts it' : '';
+  return text(`${lp.report}\n${await syncPacks()}${restart}`);
+});
 reg('dev_cycle', 'The test loop in one call on this session\'s own client and server, then a screenshot. Default (fast, ~10 s when the game is already in the world): (build + "reload" for scripts), leave the world, rejoin. The client loads the project\'s resource pack locally and re-reads it from disk when it rejoins (the BedmcpHot mod skips the useless reload on the way out), so RP / JSON UI / HUD / lang / texture changes show after the rejoin without restarting anything. Starts server and client side by side when they are not running (~45 s). restartServer:true (~70-90 s) only for BP JSON changes (entities, items, blocks, recipes), which the server reads at start. restartClient:true restarts the game too (fallback if a change does not show). Script-only change while in the world: build_packs + server_command "reload" is enough (seconds).', {
   build: z.boolean().optional().describe('run the build steps (default true); with the server kept, also "reload"'),
   restartServer: z.boolean().optional().describe('restart the server (default false). Needed for BP JSON changes only'),
@@ -1513,7 +1553,7 @@ reg('dev_cycle', 'The test loop in one call on this session\'s own client and se
     if (running) {
       // The global pack list is read at game start only: a new pack version needs a client restart.
       const lp = await linkLocalPacks();
-      if (lp.changed) { stamp(`local packs changed (${lp.report.replace(/\n/g, '; ')}): restarting the client`); await freshClient(); running = null; }
+      if (lp.changed || packsStalePid === running.pid) { packsStalePid = null; stamp(`local packs changed (${lp.report.replace(/\n/g, '; ')}): restarting the client`); await freshClient(); running = null; }
       else {
         // BedmcpHot skips the leave's reload of the title screen's packs; the join reloads the
         // world's packs from disk anyway (~4 s saved). Armed only inside a world (outside one no
@@ -1590,12 +1630,27 @@ reg('record', 'Record a video (MP4 or GIF) of this session\'s game, for the user
   if (!g) throw new Error('this session\'s game is not running: game_launch or dev_cycle first');
   let sized = null;
   if (a.size) { const [w, h] = a.size.split('x').map(Number); sized = await setWindowSize(g, w, h); }
+  const fixed = await readyToRecord(g);
   // Be.D.D.'s window op tells whether the game's sound is on (only its manager window turns it on).
   let muted = null;
   if (a.audio) { try { if ((await call('window', {}, 10000)).audio === false) muted = 'the game\'s sound is off in Be.D.D.: the video will be silent unless the user turns it on in the Be.D.D. manager window now'; } catch {} }
   const r = a.action === 'clip' ? await recorder.clip(a) : await recorder.start(a);
-  return text({ ...(sized ? { window: sized } : {}), ...(muted ? { soundOff: muted } : {}), ...r });
+  return text({ ...(sized ? { window: sized } : {}), ...(fixed.length ? { before: fixed } : {}), ...(muted ? { soundOff: muted } : {}), ...r });
 });
+// A minimized game renders almost nothing and the pause menu freezes the world (and its sound):
+// show the window again and close the pause menu before recording. Other screens stay (they may be
+// the shot). Returns what it did.
+async function readyToRecord(g) {
+  const fixed = [];
+  try { if (await restoreGameWindow(g.pid)) fixed.push('the game window was minimized: shown again'); } catch (e) { fixed.push(`could not check the window: ${e.message}`); }
+  try {
+    if ((await worldState())?.topScreen === 'pause_screen') {
+      await call('key', { key: 'ESC' }); await sleep(400);
+      fixed.push((await worldState())?.topScreen === 'pause_screen' ? 'the pause menu is open and did not close: the video shows it' : 'closed the pause menu');
+    }
+  } catch {}
+  return fixed;
+}
 // Be.D.D. keeps the game's window off screen at whatever size it has; the game renders at that size.
 async function setWindowSize(g, width, height) {
   if (width < 320 || height < 240 || width > 3840 || height > 2160) throw new Error('size: from 320x240 to 3840x2160');
@@ -2079,10 +2134,13 @@ reg('sequence', 'Run several steps in a row on this session\'s client, in one ca
 }, async (a) => {
   seqCloseScreens = !!a.closeScreens;
   const s = await srv();
-  if (!(await findGame())) throw new Error('this session\'s game is not running: dev_cycle first');
+  const g = await findGame();
+  if (!g) throw new Error('this session\'s game is not running: dev_cycle first');
   const logFrom = readLog(s.dir).length;
   let journalOk = true, cursor = 0;
   try { cursor = (await botCall({ op: 'events_start', track: a.track, perfEvery: 20 }, 6000)).cursor; } catch (e) { journalOk = false; log('journal:', e.message); }
+  let beforeRecord = [];
+  if (a.record) beforeRecord = await readyToRecord(g);
   if (a.record) await recorder.start({ name: a.name ?? 'sequence', seconds: 600, format: a.record === 'gif' ? 'gif' : 'mp4' });
   const results = [], shots = [];
   let failed = null;
@@ -2112,6 +2170,7 @@ reg('sequence', 'Run several steps in a row on this session\'s client, in one ca
   }
   let video = null;
   if (a.record) { try { video = await recorder.stop(); } catch (e) { video = { error: e.message }; } }
+  if (video && beforeRecord.length) video = { ...video, before: beforeRecord };
   let perf = null;
   if (journalOk) { try { perf = await botCall({ op: 'tps', seconds: Math.min(60, Math.ceil((Date.now() - t0) / 1000)) }, 6000); } catch {} }
   await sleep(800); // LeviLamina buffers latest.log a little

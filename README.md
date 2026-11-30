@@ -73,6 +73,10 @@ For anything else, add a `bedmcp.json` in the project root (see
 | `serverProperties` | `server.properties` keys for the test server (`gamemode`, `difficulty` ...) |
 | `variants` | several games or maps in one repository (below) |
 
+bedmcp reads `bedmcp.json` again before `build_packs`, `dev_cycle`, `server_start` and
+`server_restart`, so an edit applies without restarting the chat (`serverProperties` and `world`
+take effect when the server starts again). Machine settings (`config.json`) are read once.
+
 The world needs the **Beta APIs** experiment if your scripts (or the bots) use beta modules.
 
 **BDS-style projects.** If the project folder is itself a server folder (`server.properties`,
@@ -117,7 +121,7 @@ points to one file instead):
 | `maxClients` | `3` parallel sessions |
 | `language` | the game's own (e.g. `en_US`): the client's language, written to its options.txt before each launch; `game_launch {language}` sets it per session |
 | `graphics` | unset (the slot keeps its own): `vibrant` starts the client with Vibrant Visuals and sets `disable-client-vibrant-visuals=false` on the test server (over the project's value); `default` puts back the slot's earlier mode. Also allowed in `bedmcp.json`; `game_launch {graphics}` sets it per session. The client setting stays in that slot until changed |
-| `skins` | `true`: the BedmcpSkin server mod (for the `skin` tool) goes into the test servers (LeviLamina 26.60.x) |
+| `skins` | `true`: the BedmcpSkin server mod (for the `skin` tool and bots' held items) goes into the test servers (LeviLamina 26.60.x) |
 | `slotIdleMinutes` | `60`: a session idle this long with no client running loses its slot to a session that needs one (chats left open in the background keep their MCP alive) |
 | `server` | `{ "name": "bedmcp", "port": 19140 }`; slot N uses `bedmcp-N` and port 19140 + 2(N-1) |
 | `hotMod` | `true` (BedmcpHot, below) |
@@ -156,9 +160,17 @@ points to one file instead):
   `stateDir\backups` (newest 10 per server).
 - **The client loads your resource packs from disk** (a link in the clone, listed as a global pack),
   so a join downloads nothing and every rejoin reloads them: an RP change is a leave + rejoin.
+  The client reads its list of global packs only at start: after a switch to another project (or a
+  new pack version) `game_join` and `dev_cycle` restart it, and the earlier project's packs come off
+  the list.
 - **Bots** are bedmcp's own behavior pack (`botpack/`), added to the test server's world copy only.
   Requests go through `/scriptevent bedmcp:bot`; the reply comes back as the output of the pack's
-  custom command `/bedmcp:botreply`.
+  custom command `/bedmcp:botreply`. A bot's held items changed by a command (`replaceitem`, `clear`)
+  or a script do not reach the clients by themselves (the main hand only after a hotbar change, the
+  off hand only after a rejoin). When the kind of item in either hand changes, the pack runs the
+  server mod's `/bedmcpequip <player>`, which sends both hands to every client. Without the mod
+  (a server that is not LeviLamina 26.60, or `"skins": false`) it switches the bot to the next
+  hotbar slot for one tick and back, which covers the main hand only (scripts can see that tick).
 
 ### BedmcpHot
 
@@ -244,6 +256,9 @@ rate: heavy settings such as Vibrant Visuals at 1080 p give about 24 fps.
 use with the .NET Framework's `csc.exe`. Be.D.D. keeps a game silent until its sound is turned on in
 the Be.D.D. manager window, so turn it on there first (the game then also plays on the speakers);
 `record` warns when the sound is off or nothing was heard.
+Before it starts, `record` shows a minimized game window again (still off screen: a minimized game
+renders almost nothing) and closes the pause menu (it freezes the world and its sound); other
+screens stay, since they may be what the video is about.
 The skill tells Claude to record only when the user asks for a video.
 
 For camera moves that do not look robotic, `look {yaw, pitch, durationMs}` eases in and out and

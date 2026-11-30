@@ -25,7 +25,11 @@
 #include "mc/deps/core/image/ImageFormat.h"
 #include "mc/deps/core/image/ImageUsage.h"
 #include "mc/deps/json/Value.h"
+#include "mc/network/packet/MobEquipmentPacket.h"
+#include "mc/network/packet/MobEquipmentPacketPayload.h"
 #include "mc/network/packet/PlayerSkinPacket.h"
+#include "mc/world/ContainerID.h"
+#include "mc/world/item/ItemStack.h"
 #include "mc/network/packet/PlayerSkinPacketPayload.h"
 #include "mc/platform/UUID.h"
 #include "mc/resources/MinEngineVersion.h"
@@ -46,7 +50,22 @@ struct SkinParams {
     ll::command::Optional<bool>    slim;
 };
 
+struct EquipParams {
+    CommandSelector<Player> player;
+};
+
 namespace {
+
+// Sends a player's held items to every client. A simulated player's off hand set by a command or a
+// script never reaches the clients until they rejoin (seen 2026-11-29 on BDS 26.60), nor does its
+// main hand until it changes hotbar slot: the packets the game would send for a real player.
+void sendHands(Player& pl) {
+    int const slot = pl.getSelectedItemSlot();
+    MobEquipmentPacket main(MobEquipmentPacketPayload(pl.getRuntimeID(), pl.getSelectedItem(), slot, slot, ContainerID::Inventory));
+    main.sendToClients();
+    MobEquipmentPacket off(MobEquipmentPacketPayload(pl.getRuntimeID(), pl.getOffhandSlot(), 0, 0, ContainerID::Offhand));
+    off.sendToClients();
+}
 
 bool readFile(std::filesystem::path const& f, std::vector<unsigned char>& out) {
     std::ifstream in(f, std::ios::binary);
@@ -136,7 +155,27 @@ public:
                 output.success("skin " + p.name + (slim ? " (slim)" : "") + " set on " + std::to_string(count) + " player(s)");
             }
         );
-        getSelf().getLogger().info("BedmcpSkin ready: /bedmcpskin <player> <name> [slim], skins in {}", (gDir / "skins").string());
+        auto& equip = ll::command::CommandRegistrar::getServerInstance().getOrCreateCommand(
+            "bedmcpequip",
+            "bedmcp: send a player's held items (main and off hand) to every client",
+            CommandPermissionLevel::GameDirectors
+        );
+        equip.overload<EquipParams>().required("player").execute(
+            [](CommandOrigin const& origin, CommandOutput& output, EquipParams const& p) {
+                int count = 0;
+                for (Player* pl : p.player.results(origin)) {
+                    if (!pl) continue;
+                    sendHands(*pl);
+                    ++count;
+                }
+                if (!count) {
+                    output.error("no player matched");
+                    return;
+                }
+                output.success("held items of " + std::to_string(count) + " player(s) sent to the clients");
+            }
+        );
+        getSelf().getLogger().info("BedmcpSkin ready: /bedmcpskin <player> <name> [slim], /bedmcpequip <player>, skins in {}", (gDir / "skins").string());
         return true;
     }
 
