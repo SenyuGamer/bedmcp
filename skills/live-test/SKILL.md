@@ -48,6 +48,8 @@ Facts behind the table:
 - See: `screenshot`, `ui_read` (the screen as text with element ids), `wait_for_screen`, `player_state`, `entities`.
 - Act: `ui_click`, `ui_type`, `ui_scroll`, `move`, `look`, `teleport`, `interact_block`, `hotbar`, `mouse_button`, `key`, `client_chat`, `server_command` (as the server: `execute as <player> at @s run ...`).
 - Prefer `ui_read` + `ui_click` over screenshots and pixel clicks: exact and cheap.
+- A screen that a script sends again and again (a refreshed form, a chest-style UI) gets new refs each time. `ui_click` finds a stale ref again at the same place of the layout; or click by name and position: `ui_click {name:"chest_grid_item", index:3}` (0-based, read just before the click).
+- `mouse` presses at a point first bring the game back from gamepad mode (it then ignores the point); the result says `inputMode` when that failed.
 - Pixel clicks: use `rx`/`ry` (fractions of the window); screenshot pixels are scaled (default 1280 px wide).
 - Ore UI screens (settings, `/oreui-settings/*`): the wheel and `ui_scroll` do not scroll them, and refs below the fold fail as "outside the window". Drag the scrollbar instead: `mouse` down on it, move, up.
 - The game's language: `game_launch {language:"en_US"}` (kept for the session; restarts a running game).

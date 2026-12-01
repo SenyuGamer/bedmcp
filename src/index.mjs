@@ -1688,13 +1688,79 @@ reg('window_size', 'Set the size this session\'s game renders at (its hidden win
   if (!g) throw new Error('this session\'s game is not running: game_launch or dev_cycle first');
   return text({ window: await setWindowSize(g, width, height) });
 });
+// A screen that a script keeps sending again (a form refreshed every few ticks) gets new refs each
+// time: a ref read a moment ago is "stale_ref" by the time it is clicked. ui_read remembers where
+// each ref sat in the layout (its JSON UI path), so ui_click can find the same control again; and
+// ui_click {name, index} picks a control by its name and position, read fresh just before clicking.
+const uiSeen = new Map(); // ref -> { path, name, text }
+async function uiNodes(scope) {
+  const r = await call('ui', { format: 'json', ...(scope ? { scope } : {}) });
+  const out = [], seen = new Set();
+  const walk = (ref) => {
+    const n = r.nodes?.[ref];
+    if (!n || seen.has(ref)) return;
+    seen.add(ref); out.push(n);
+    for (const c of n.children ?? []) walk(c);
+  };
+  for (const root of r.roots ?? []) walk(root);
+  for (const ref of Object.keys(r.nodes ?? {})) walk(ref);
+  return out;
+}
+function rememberUi(nodes) {
+  if (uiSeen.size > 5000) uiSeen.clear();
+  for (const n of nodes) if (n.ref && n.source?.path) uiSeen.set(n.ref, { path: n.source.path, name: n.name, text: n.text });
+}
+const isStale = (e) => e?.reply?.code === 'stale_ref';
+async function uiClickOnce(ref, button) {
+  await toMouseMode();
+  const r = await call('ui', { action: 'click', ref, ...(button ? { button } : {}) });
+  return { changed: r.changed, target: r.target, screen: r.screen, view: r.view };
+}
+async function uiClick({ ref, name, index = 0, button, scope }) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let target = ref;
+    if (name !== undefined || attempt > 0) {
+      const nodes = await uiNodes(scope);
+      rememberUi(nodes);
+      if (name !== undefined) {
+        const hits = nodes.filter((n) => n.actions?.includes('click') && (n.name === name || (n.text ?? '').includes(name)));
+        if (!hits.length) throw new Error(`ui_click: no clickable control named "${name}" on the screen`);
+        if (index < 0 || index >= hits.length) throw new Error(`ui_click: index ${index} is out of range: ${hits.length} controls named "${name}" (0-${hits.length - 1})`);
+        target = hits[index].ref;
+      } else {
+        const was = uiSeen.get(ref);
+        const same = was && nodes.filter((n) => n.source?.path === was.path && n.name === was.name);
+        if (!same?.length) throw lastError;
+        target = same[0].ref;
+      }
+    }
+    try {
+      const r = await uiClickOnce(target, button);
+      return { ...(target !== ref ? { clicked: target, ...(ref ? { insteadOf: ref } : {}) } : {}), ...(attempt ? { attempts: attempt + 1 } : {}), ...r };
+    } catch (e) {
+      if (!isStale(e)) throw e;
+      lastError = e;
+      if (name === undefined && !uiSeen.has(ref)) throw new Error(`${e.message}. The screen was sent again since it was read; ui_click {name, index} picks a control by its name and position instead`);
+    }
+  }
+  throw new Error(`${lastError?.message}: the screen changed on every try (5); it may be refreshed faster than a click`);
+}
 reg('ui_read', 'Read the screen in front as text: controls with refs like [e1]. Covers menus, forms of the server (action/modal forms), chat, inventory screens. The HUD of in-game play is not read: use screenshot for that.', { find: z.string().optional(), ref: z.string().optional(), scope: z.string().optional(), maxNodes: num.optional() }, async (a) => {
   const r = await call('ui', a);
+  // Where each ref sits, so a click on a ref of a screen sent again since can find the control.
+  if (!a.ref) await uiNodes(a.scope).then(rememberUi, () => {});
   return text(r.view ?? r);
 });
-reg('ui_click', 'Click a control by its ref from ui_read. Returns what changed.', { ref: z.string(), button: z.enum(['left', 'right']).optional() }, async (a) => {
-  const r = await call('ui', { action: 'click', ...a });
-  return text({ changed: r.changed, target: r.target, screen: r.screen, view: r.view });
+reg('ui_click', 'Click a control by its ref from ui_read, or by name + index (the n-th clickable control with that name or text, read just before the click: for screens a script sends again and again, e.g. chest_grid_item slots of a refreshed form). A ref that went stale is found again at the same place of the layout. Returns what changed.', {
+  ref: z.string().optional(),
+  name: z.string().optional().describe('instead of ref: a control name (e.g. "chest_grid_item") or a piece of its text'),
+  index: num.optional().describe('with name: which of the matching controls, 0-based in screen order (default 0)'),
+  button: z.enum(['left', 'right']).optional(),
+  scope: z.string().optional(),
+}, async (a) => {
+  if (!a.ref && a.name === undefined) throw new Error('ui_click: pass ref, or name (and index)');
+  return text(await uiClick(a));
 });
 reg('ui_type', 'Type into a text box by ref (clears it first), optionally press Enter.', { ref: z.string(), text: z.string(), submit: z.boolean().optional() }, async (a) => {
   const r = await call('ui', { action: 'setText', ...a });
@@ -1819,7 +1885,35 @@ reg('mouse_button', 'Attack/use/pick on what the crosshair targets (attack and u
 reg('game_action', 'drop | dropAll | inventory | perspective | pause | swing.', { name: z.enum(['drop', 'dropAll', 'inventory', 'perspective', 'pause', 'swing']) }, async (a) => text(await call('action', a)));
 reg('key', 'Press/hold/release a key in the game window (names like E, ESC, ENTER, SPACE, LSHIFT, F1, SLASH, T, UP).', { key: z.string(), action: z.enum(['press', 'down', 'up']).optional(), holdMs: num.optional() }, async (a) => text(await call('key', a)));
 reg('type_text', 'Type characters into whatever has focus (a chat line, a text box).', { text: z.string() }, async (a) => text(await call('text', a)));
-reg('mouse', 'Move/click the mouse in the game window at client pixels (x,y) or fractions (rx,ry), or on a UI ref.', { action: z.enum(['move', 'down', 'up', 'click', 'wheel']).optional(), x: num.optional(), y: num.optional(), rx: num.optional(), ry: num.optional(), ref: z.string().optional(), button: z.enum(['left', 'right', 'middle']).optional(), notches: num.optional() }, async (a) => text(await call('mouse', a)));
+reg('mouse', 'Move/click the mouse in the game window at client pixels (x,y) or fractions (rx,ry), or on a UI ref.', { action: z.enum(['move', 'down', 'up', 'click', 'wheel']).optional(), x: num.optional(), y: num.optional(), rx: num.optional(), ry: num.optional(), ref: z.string().optional(), button: z.enum(['left', 'right', 'middle']).optional(), notches: num.optional() }, async (a) => {
+  // A press at a point while the game is in gamepad mode (seen 2026-12-01 on a chest screen) lands
+  // where the gamepad cursor is, not at the point: move there first, and nudge until the game is
+  // in mouse mode again.
+  const point = a.x !== undefined || a.rx !== undefined;
+  let mode = null;
+  if (point && ['click', 'down'].includes(a.action ?? 'move')) mode = await mouseModeAt(a);
+  const r = await call('mouse', a);
+  return text(mode && mode !== 'mouse' ? { ...r, inputMode: `${mode}: the game did not go back to mouse mode, the press may have landed elsewhere` } : r);
+});
+async function mouseModeAt(a) {
+  const m = await toMouseMode();
+  await call('mouse', { action: 'move', ...(a.x !== undefined ? { x: a.x, y: a.y } : { rx: a.rx, ry: a.ry }), settleMs: 30, afterMs: 30 });
+  return m;
+}
+// The game in gamepad mode puts presses where its gamepad cursor is. Moves of the virtual cursor do
+// not bring it back to mouse mode; a relative move of the mouse device does (seen 2026-12-01): one
+// count there and back (a hair of camera turn on the HUD). Returns the mode it ends in.
+async function toMouseMode() {
+  const mode = async () => (await worldState().catch(() => null))?.inputMode ?? null;
+  let m = await mode();
+  for (let i = 0; i < 3 && m && m !== 'mouse'; i++) {
+    await mouseMove(1, 0); await mouseMove(-1, 0);
+    await sleep(100);
+    m = await mode();
+  }
+  return m;
+}
+
 reg('client_chat', 'Send a chat line or a /command FROM THE CLIENT (as the player, with the player\'s permissions) by opening chat and typing. Use server_command when you want output.', { message: z.string() }, async ({ message }) => {
   await call('key', { key: 'T' });
   await sleep(400);
