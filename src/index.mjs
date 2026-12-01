@@ -22,6 +22,7 @@ import { z } from 'zod';
 import { RootsListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createRecorder } from './record.mjs';
 import { resizeGameWindow, restoreGameWindow } from './window.mjs';
+import { inputCall, stopInput } from './input.mjs';
 import { installSkinMod, writeSkin } from './skin.mjs';
 import { cameraPath, followPath, mouseSteps } from './camera.mjs';
 import { createDebugger } from './debugger.mjs';
@@ -1463,6 +1464,7 @@ reg('game_launch', 'Start (or reuse) this session\'s background Minecraft client
   return text({ ...(g ? { restarted: `for ${changed.join(' and ')}` } : {}), ...info, token: undefined, serverNote });
 });
 reg('game_stop', 'Close this session\'s game client.', {}, async () => {
+  await stopInput();
   if (!(await findGame())) return text('not running');
   await stopClient();
   return text('stopped');
@@ -1496,6 +1498,7 @@ reg('game_join', 'Join a server (default: this session\'s server). Waits until i
   return text({ ...(packs ? { packs } : {}), join: r, world, ...(skin ? { skin } : {}) });
 });
 reg('session_stop', 'End this session\'s testing: close its game client and stop its server cleanly.', {}, async () => {
+  await stopInput();
   const out = {};
   if (await findGame()) { await stopClient(); out.client = 'stopped'; } else out.client = 'not running';
   out.server = await serverStop();
@@ -1776,7 +1779,7 @@ reg('wait_for_screen', 'Poll the UI until some text appears on the screen in fro
   }
   return fail(`"${contains}" did not appear in ${timeoutMs} ms. Last view:\n${last}`);
 });
-reg('player_state', 'Position, rotation, held slot of this session\'s player, and the front screen.', {}, async () => text({ player: me.player, ...(await worldState()) }));
+reg('player_state', 'Position, rotation, held slot of this session\'s player, the front screen, the input mode the client is in (inputMode: mouse, touch or gamepad) and the one the server last saw (serverInput: player.inputInfo.lastInputModeUsed, read by the bot pack).', {}, async () => text({ player: me.player, ...(await worldState()), serverInput: await serverInput() }));
 
 // --- acting
 reg('teleport', 'Teleport this session\'s player (server tp). Optional facing via yaw/pitch.', { x: num, y: num, z: num, yaw: num.optional(), pitch: num.optional(), player: z.string().optional() }, async ({ x, y, z: zz, yaw, pitch, player }) => {
@@ -1913,6 +1916,63 @@ async function toMouseMode() {
   }
   return m;
 }
+
+// --- gamepad (input.ps1): for add-ons that act on the input mode (player.inputInfo)
+const PAD_BUTTONS = { a: 0x1000, b: 0x2000, x: 0x4000, y: 0x8000, lb: 0x100, rb: 0x200, start: 0x10, back: 0x20, ls: 0x40, rs: 0x80, up: 0x1, down: 0x2, left: 0x4, right: 0x8 };
+const stick = z.array(num).length(2).describe('[x, y] from -1 to 1; y = 1 is up');
+const padStep = {
+  buttons: z.array(z.enum(Object.keys(PAD_BUTTONS))).optional().describe('held for this step: a b x y lb rb start back ls rs (stick clicks) up down left right (d-pad)'),
+  left: stick.optional(), right: stick.optional(),
+  lt: num.min(0).max(1).optional().describe('left trigger 0-1'), rt: num.min(0).max(1).optional().describe('right trigger 0-1'),
+  ms: num.min(0).max(10000).optional().describe('how long this step holds (default 150)'),
+};
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Number(v) || 0));
+function padReport(s = {}) {
+  const axis = (v) => Math.round(clamp(v, -1, 1) * 32767);
+  return {
+    op: 'report',
+    buttons: (s.buttons ?? []).reduce((m, b) => m | PAD_BUTTONS[b], 0),
+    lt: Math.round(clamp(s.lt, 0, 1) * 255), rt: Math.round(clamp(s.rt, 0, 1) * 255),
+    lx: axis(s.left?.[0]), ly: axis(s.left?.[1]), rx: axis(s.right?.[0]), ry: axis(s.right?.[1]),
+  };
+}
+// The input mode the server last saw from this session's player (bot pack), or why it is unknown.
+async function serverInput() {
+  if (cfg.bots === false) return 'unknown: bots are off in bedmcp config, and the bot pack reads it';
+  try {
+    // Without a known player name, the only real player on the server is the one.
+    const r = await botCall({ op: 'input', player: me.player ?? undefined }, 4000);
+    const p = r.players?.length === 1 ? r.players[0] : null;
+    if (!p) return me.player ? `${me.player} is not on this session's server` : `unknown: ${r.players?.length ?? 0} real players on the server and none known as this session's`;
+    return { player: p.name, lastInputModeUsed: p.lastInputModeUsed, touchOnlyAffectsHotbar: p.touchOnlyAffectsHotbar };
+  } catch (e) { return `not read: ${e.message.split('\n')[0]}`; }
+}
+async function otherClients(g) {
+  const out = (await run('tasklist', ['/FI', 'IMAGENAME eq Minecraft.Windows.exe', '/NH'])).stdout;
+  return [...out.matchAll(/Minecraft\.Windows\.exe\s+(\d+)/g)].map((m) => Number(m[1])).filter((p) => p !== g.pid);
+}
+async function inputModes() {
+  await sleep(250);
+  return { inputMode: (await worldState().catch(() => null))?.inputMode ?? null, serverInput: await serverInput() };
+}
+
+reg('gamepad', 'Press buttons, move sticks and pull triggers on a virtual Xbox 360 pad (needs the ViGEmBus driver), so the game switches to gamepad input. One step, or steps in order; after the last step everything goes back to neutral. The pad is a real device for Windows: every game client open on this PC may see it. mouse and ui_click put the game back in mouse mode. Returns the input mode the client and the server report afterwards.', {
+  ...padStep,
+  steps: z.array(z.object(padStep)).max(50).optional().describe('several steps in order, e.g. [{buttons:["a"],ms:100},{left:[0,1],ms:800}]'),
+  unplug: z.boolean().optional().describe('unplug the pad (it also goes when the session ends). Every client that was in gamepad mode then shows the game\'s "controller disconnected" screen (ESC closes it)'),
+}, async (a) => {
+  if (a.unplug) return text({ unplugged: await stopInput() });
+  const g = await findGame();
+  if (!g) throw new Error('this session\'s game is not running: game_launch or dev_cycle first');
+  const plugged = await inputCall({ op: 'plug' }, 15000);
+  const steps = a.steps?.length ? a.steps : [{ buttons: a.buttons, left: a.left, right: a.right, lt: a.lt, rt: a.rt, ms: a.ms }];
+  try {
+    for (const s of steps) { await inputCall(padReport(s)); await sleep(s.ms ?? 150); }
+  } finally { await inputCall(padReport()).catch(() => {}); }
+  const others = await otherClients(g);
+  return text({ steps: steps.length, pad: { xinputUser: plugged.user }, ...(await inputModes()), ...(others.length ? { note: `other game clients are open (pid ${others.join(', ')}): the pad reaches them too` } : {}) });
+});
+
 
 reg('client_chat', 'Send a chat line or a /command FROM THE CLIENT (as the player, with the player\'s permissions) by opening chat and typing. Use server_command when you want output.', { message: z.string() }, async ({ message }) => {
   await call('key', { key: 'T' });
@@ -2350,6 +2410,7 @@ reg('bedd_call', 'Escape hatch: send any Be.D.D. WebSocket op to this session\'s
 let exiting = false;
 const shutdown = async () => {
   if (exiting) return; exiting = true;
+  await stopInput().catch(() => {});
   try {
     if (me.slot && readJson(slotFile(me.slot))?.pid === ME) { // not if another session took it over
       const g = (jsonOut(await bedd(['ps', '--json'], 20000)) ?? []).find((x) => x.kind === 'client' && slotOf(x.instance) === me.slot && x.label === LABEL);

@@ -144,6 +144,12 @@ points to one file instead):
   `ui_click` also takes `name` + `index` (the n-th control with that name, read just before the
   click) for screens a script keeps sending again, and finds a stale ref again by its layout place.
   `mouse` presses at a point bring the game back from gamepad mode first.
+- Gamepad: `gamepad` (buttons, sticks, triggers, d-pad of a virtual Xbox 360 pad; steps in order).
+  It needs the [ViGEmBus](https://github.com/nefarius/ViGEmBus) driver. The pad is a real device for
+  Windows, so every game client open on the PC sees it, and when it goes (`gamepad {unplug:true}` or
+  the session's end) those in gamepad mode show the game's "controller disconnected" screen. `player_state` shows the input mode the client
+  is in (`inputMode`) and the one the server last saw (`serverInput`, `player.inputInfo`), for add-ons
+  that act on it.
 - Multiplayer: `bot`
 - Anything else: `bedd_call` (a raw Be.D.D. WebSocket op)
 
@@ -285,6 +291,8 @@ bot is forgotten).
 - Bots have no screen (no forms, HUD), no player properties, and their entity taps may not raise
   `playerInteractWithEntity`. They cover server logic, not what a second player sees.
 - One client per session: two real players on one server need two Microsoft accounts.
+- No touch input: Be.D.D. takes no touch op, and Windows touch injection does not reach its client
+  (tried 2026-12-01: the game stayed in mouse mode).
 
 ## Development
 

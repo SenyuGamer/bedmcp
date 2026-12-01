@@ -13,6 +13,7 @@ separate programs:
 | [Be.D.D.](https://github.com/LiteLDev/BeDD) | LGPL-3.0 | runs `BeDD.exe` and talks to its WebSocket |
 | [LeviLauncher](https://github.com/LiteLDev/LeviLauncher) | see its repository | the game instance Be.D.D. clones |
 | Minecraft Bedrock and Bedrock Dedicated Server | Mojang / Microsoft terms | the game and server under test |
+| [ViGEmBus](https://github.com/nefarius/ViGEmBus) (optional) | BSD-3-Clause | the driver behind the `gamepad` tool; `src/input.ps1` talks to it with its documented IOCTLs ([ViGEmClient](https://github.com/nefarius/ViGEmClient)'s `BusShared.h`, MIT; no code of it is copied) |
 
 The test servers get LeviLamina and the BDS through `BeDD.exe server init` (lip), on the user's PC.
 

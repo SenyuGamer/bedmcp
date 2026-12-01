@@ -252,6 +252,13 @@ const ops = {
         return { successCount: r.successCount, bot: state(b) };
     },
 
+    // Which input the server last saw from each real player (KeyboardAndMouse, Touch, Gamepad,
+    // MotionController), and the touch-only setting the client reports.
+    input(q) {
+        const players = realPlayers().filter((p) => !q.player || p.name === q.player);
+        return { players: players.map((p) => ({ name: p.name, lastInputModeUsed: p.inputInfo?.lastInputModeUsed, touchOnlyAffectsHotbar: p.inputInfo?.touchOnlyAffectsHotbar })) };
+    },
+
     // Where an entity is: feet and eyes (for walking to it and aiming at it).
     locate(q) {
         const e = entity(q.target, q.from ? entity(q.from) : realPlayers()[0]);
