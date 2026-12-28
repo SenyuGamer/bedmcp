@@ -1539,10 +1539,25 @@ reg('game_join', 'Join a server (default: this session\'s server). Waits until i
       packs = `the client's global pack list changed${lp.changed ? ` (${lp.report.replace(/\n/g, '; ')})` : ' (pack_sync)'}: restarted the client before joining`;
     }
   }
-  const r = await joinServer(a);
+  // A join sent soon after a launch can fail once ("client could not connect"); a second one works.
+  let r, retried = null;
+  try { r = await joinServer(a); }
+  catch (e) {
+    if (!/join_failed|did not get|could not connect/.test(e.message)) throw e;
+    // The failure leaves a "Connection timed out" dialog ui_read cannot click: ESC closes it, ESC
+    // again goes from the Play screen to the title.
+    for (let i = 0; i < 4; i++) {
+      const v = await call('ui', { timeoutMs: 2000 }, 8000).catch(() => null);
+      if (/screen start_screen/.test(v?.view ?? '')) break;
+      await call('key', { key: 'ESC' });
+      await sleep(2000);
+    }
+    retried = `first join failed (${e.message.split('. ')[0]}): joined again`;
+    r = await joinServer(a);
+  }
   const world = await waitInLevel(30000);
   const skin = !a.host && !a.port ? await reapplySkin(world) : null;
-  return text({ ...(packs ? { packs } : {}), join: r, world, ...(skin ? { skin } : {}) });
+  return text({ ...(packs ? { packs } : {}), ...(retried ? { retried } : {}), join: r, world, ...(skin ? { skin } : {}) });
 });
 reg('session_stop', 'End this session\'s testing: close its game client and stop its server cleanly.', {}, async () => {
   await stopInput();
