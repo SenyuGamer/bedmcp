@@ -137,10 +137,10 @@ points to one file instead):
 - Scenarios: `sequence` (many steps in one call), `walk_to` (walk like a player, no teleport)
 - World as data: `world_events` (journal of spawns, damage, deaths, items, positions, TPS), `profiler` (script CPU profile)
 - Code: `debug` (script debugger: breakpoints in TypeScript, stack, variables, eval, live engine stats)
-- Server: `server_start`, `server_stop`, `server_restart`, `server_command`, `server_logs`, `build_packs`, `world_import`
+- Server: `server_start`, `server_stop`, `server_restart`, `server_command`, `server_logs`, `build_packs`, `world_import`, `world_snapshot`, `world_restore`
 - Client: `game_launch`, `game_stop`, `game_status`, `game_join`, `game_leave`, `session_stop`, `pack_sync`
 - See: `screenshot`, `record` (MP4/GIF video), `ui_read`, `wait_for_screen`, `player_state`, `entities`
-- Act: `ui_click`, `ui_type`, `ui_scroll`, `interact_block`, `teleport`, `look`, `move`, `hotbar`, `mouse_button`, `game_action`, `key`, `type_text`, `mouse`, `client_chat`, `release_input`
+- Act: `ui_click`, `ui_type`, `ui_scroll`, `interact_block`, `teleport`, `look`, `move`, `hotbar`, `mouse_button`, `respawn`, `game_action`, `key`, `type_text`, `mouse`, `client_chat`, `release_input`
   `ui_click` also takes `name` + `index` (the n-th control with that name, read just before the
   click) for screens a script keeps sending again, and finds a stale ref again by its layout place.
   `mouse` presses at a point bring the game back from gamepad mode first.

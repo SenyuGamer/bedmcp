@@ -1304,7 +1304,7 @@ mcp.server.setNotificationHandler(RootsListChangedNotificationSchema, async () =
 // Tools that read the project take an optional `project` folder: it switches this session to it
 // (kept for the session). The switch stops this session's server, which served the old project.
 const RELOAD_CONFIG = new Set(['build_packs', 'dev_cycle', 'server_start', 'server_restart']);
-const PROJECT_TOOLS = new Set(['setup_check', 'server_sessions', 'build_packs', 'dev_cycle', 'server_start', 'server_restart', 'world_import', 'pack_sync']);
+const PROJECT_TOOLS = new Set(['setup_check', 'server_sessions', 'build_packs', 'dev_cycle', 'server_start', 'server_restart', 'world_import', 'world_snapshot', 'world_restore', 'pack_sync']);
 const projectArg = { project: z.string().optional().describe('the project folder to build and test, kept for the session. Pass it when this session works in another folder than the one bedmcp started in (a git worktree, another add-on): bedmcp reads its folder once at start. Switching stops this session\'s server.') };
 async function useProject(p) {
   const note = applyProject(p);
@@ -1441,6 +1441,49 @@ reg('world_import', 'Replace this session\'s server world with the project\'s cu
   if (userUp.length) throw new Error(USER_SERVER_MSG(userUp));
   await ensureServer(s);
   return text(syncLevel(s, { replace: true }) ?? 'nothing to import');
+});
+
+// Named copies of this server's world, so a test can put it back the way it was.
+async function stoppedWorld() {
+  const s = await srv();
+  if (await runningServer()) throw new Error('stop the server first (server_stop)');
+  const level = levelName(s.dir);
+  return { s, dst: join(s.dir, 'worlds', level), root: join(STATE, 'snapshots', `${s.name}-${level}`) };
+}
+const snapshotName = z.string().regex(/^[A-Za-z0-9_-]{1,60}$/);
+const snapshotList = (root) => (existsSync(root) ? readdirSync(root).filter((d) => isWorld(join(root, d))) : []);
+
+reg('world_snapshot', 'Save a named copy of this session\'s server world, to put back later with world_restore. The server must be stopped.', {
+  name: snapshotName,
+  overwrite: z.boolean().optional(),
+}, async ({ name, overwrite }) => {
+  const { s, dst, root } = await stoppedWorld();
+  return withLock(`server-${s.name}`, async () => {
+    if (!isWorld(dst)) throw new Error(`this server has no world yet (${dst}): start it once`);
+    const to = join(root, name);
+    if (existsSync(to)) {
+      if (!overwrite) throw new Error(`the snapshot ${name} exists: pass overwrite=true to replace it`);
+      safeRm(to);
+    }
+    mkdirSync(root, { recursive: true });
+    cpSync(dst, to, { recursive: true });
+    return text({ saved: name, from: dst, snapshots: snapshotList(root) });
+  });
+});
+reg('world_restore', 'Put a snapshot from world_snapshot back as this session\'s server world; the replaced world is backed up first. Without a name, lists the snapshots. The server must be stopped.', {
+  name: snapshotName.optional(),
+}, async ({ name }) => {
+  const { s, dst, root } = await stoppedWorld();
+  if (!name) return text({ snapshots: snapshotList(root) });
+  return withLock(`server-${s.name}`, async () => {
+    const from = join(root, name);
+    if (!isWorld(from)) throw new Error(`no snapshot ${name}; there are: ${snapshotList(root).join(', ') || 'none'}`);
+    const backup = backupWorld(s);
+    if (existsSync(dst)) safeRm(dst);
+    cpSync(from, dst, { recursive: true });
+    const warning = cfg.server.freshWorldOnStart !== false ? 'server.freshWorldOnStart is on: the next server_start copies the project\'s world over this one' : null;
+    return text({ restored: name, backup, warning });
+  });
 });
 
 // --- client lifecycle
@@ -1888,6 +1931,17 @@ reg('hotbar', 'Select a hotbar slot 0..8.', { slot: num }, async ({ slot }) => t
 reg('mouse_button', 'Attack/use/pick on what the crosshair targets (attack and use are a mouse click at the crosshair, which hits and uses entities too): click (press and release; holdTicks to hold longer, 20 ticks = 1 s), or down/up to hold.', { button: z.enum(['attack', 'use', 'pick']), action: z.enum(['click', 'down', 'up']).optional(), holdTicks: num.optional() }, async ({ button, action = 'click', holdTicks }) => {
   if (action !== 'click') return text(await pressButton(button, action));
   return text(await clickButton(button, holdTicks));
+});
+reg('respawn', 'Press Respawn on the death screen (ui_read cannot use that screen).', {}, async () => {
+  const view = async () => (await call('ui', { timeoutMs: 1500 })).view ?? '';
+  if (!/gameplay\/death/.test(await view())) throw new Error('the death screen is not in front');
+  // Where the button sits, as fractions of the window (measured on the 1.26 death screen).
+  const at = { rx: 0.5, ry: 0.727 };
+  await mouseModeAt(at);
+  await call('mouse', { action: 'click', ...at });
+  await sleep(2000);
+  if (/gameplay\/death/.test(await view())) throw new Error('still on the death screen after the click: use screenshot and mouse');
+  return text({ respawned: true, ...(await worldState()) });
 });
 reg('game_action', 'drop | dropAll | inventory | perspective | pause | swing.', { name: z.enum(['drop', 'dropAll', 'inventory', 'perspective', 'pause', 'swing']) }, async (a) => text(await call('action', a)));
 reg('key', 'Press/hold/release a key in the game window (names like E, ESC, ENTER, SPACE, LSHIFT, F1, SLASH, T, UP).', { key: z.string(), action: z.enum(['press', 'down', 'up']).optional(), holdMs: num.optional() }, async (a) => text(await call('key', a)));
