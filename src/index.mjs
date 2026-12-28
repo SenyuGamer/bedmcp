@@ -133,8 +133,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function run(cmd, args, opts = {}) {
   return new Promise((res) => {
-    execFile(cmd, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20, shell: opts.shell ?? false, cwd: opts.cwd, timeout: opts.timeout ?? 600000 },
+    const child = execFile(cmd, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20, shell: opts.shell ?? false, cwd: opts.cwd, timeout: opts.timeout ?? 600000 },
       (err, stdout, stderr) => res({ code: err ? (err.code ?? 1) : 0, stdout: stdout ?? '', stderr: stderr ?? '' }));
+    // A program the command started (the game, from BeDD.exe launch) can inherit the output pipes and
+    // keep them open while it runs: stop reading shortly after the command itself has exited.
+    child.on('exit', () => setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); }, 1000).unref());
   });
 }
 
@@ -143,7 +146,8 @@ async function bedd(args, timeout = 300000) {
   if (r.code !== 0) throw new Error(`BeDD.exe ${args.join(' ')} failed (${r.code}): ${(r.stderr || r.stdout).trim()}`);
   return r.stdout.trim();
 }
-const jsonOut = (out, open = '[', close = ']') => { const a = out.indexOf(open), b = out.lastIndexOf(close); return a < 0 ? null : JSON.parse(out.slice(a, b + 1)); };
+// A started game can write its log lines around the result: an object printed on its own lines wins.
+const jsonOut = (out, open = '[', close = ']') => { const block = open === '{' && out.match(/^\{\r?\n[\s\S]*?^\}/m)?.[0]; if (block) return JSON.parse(block); const a = out.indexOf(open), b = out.lastIndexOf(close); return a < 0 ? null : JSON.parse(out.slice(a, b + 1)); };
 
 const text = (t) => ({ content: [{ type: 'text', text: typeof t === 'string' ? t : JSON.stringify(t, null, 2) }] });
 const fail = (e) => ({ isError: true, content: [{ type: 'text', text: String(e?.message ?? e) }] });
