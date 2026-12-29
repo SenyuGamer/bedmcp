@@ -25,7 +25,7 @@ import { resizeGameWindow, restoreGameWindow } from './window.mjs';
 import { inputCall, stopInput } from './input.mjs';
 import { installSkinMod, writeSkin } from './skin.mjs';
 import { cameraPath, followPath, mouseSteps } from './camera.mjs';
-import { sequenceReport } from './sequence-report.mjs';
+import { sequenceReport, checkExpect } from './sequence-report.mjs';
 import { createDebugger } from './debugger.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -2463,7 +2463,7 @@ async function runStep(st) {
     case 'events': return { events: (await eventsRead({ filter: typeof v === 'string' ? v : undefined })).events.length };
   }
 }
-reg('sequence', 'Run several steps in a row on this session\'s client, in one call: e.g. walk to A, look at a mob, attack 3 times, wait, screenshot, walk to B, read a form. Steps (one key each): walk_to (target, with optional within/sprint/timeoutSec), look_at (target, with optional durationMs to turn smoothly), look {yaw,pitch} or the look tool\'s smooth form ({yaw,pitch,durationMs} or {points:[...]}, with move and hold to walk or mine while turning), attack (count, with target; or {target,count}), use (true or {target}), wait (seconds), screenshot ("label"), ui_read, ui_click (ref), key, command (server command), chat (client chat line), bot ({op, ...} as the bot tool), hotbar (slot), jump, move {x,z,ms}, tps. Targets: [x,y,z], a player/bot name, an entity id or a type ("minecraft:zombie"). While it runs, the world journal records what happens: each step returns its events (hurt, die, spawn, pickup ...), and the end lists TPS, server errors and, with record, a video file. Stops at the first failing step unless continueOnError.', {
+reg('sequence', 'Run several steps in a row on this session\'s client, in one call: e.g. walk to A, look at a mob, attack 3 times, wait, screenshot, walk to B, read a form. Steps (one key each): walk_to (target, with optional within/sprint/timeoutSec), look_at (target, with optional durationMs to turn smoothly), look {yaw,pitch} or the look tool\'s smooth form ({yaw,pitch,durationMs} or {points:[...]}, with move and hold to walk or mine while turning), attack (count, with target; or {target,count}), use (true or {target}), wait (seconds), screenshot ("label"), ui_read, ui_click (ref), key, command (server command), chat (client chat line), bot ({op, ...} as the bot tool), hotbar (slot), jump, move {x,z,ms}, tps. Targets: [x,y,z], a player/bot name, an entity id or a type ("minecraft:zombie"). While it runs, the world journal records what happens: each step returns its events (hurt, die, spawn, pickup ...), and the end lists TPS, server errors and, with record, a video file. Stops at the first failing step unless continueOnError. A step fails on an error, not on a command that found nothing: add expect to a step to check its output, a regex ("Found Cow") or {match, not, count, min, max}, e.g. {command: "testfor @e[type=cow]", expect: {count: 1}}.', {
   steps: z.array(z.record(z.any())).min(1).max(100),
   record: z.union([z.boolean(), z.enum(['mp4', 'gif'])]).optional().describe('record the whole sequence as a video (true = mp4)'),
   name: z.string().optional().describe('a short name (video file)'),
@@ -2491,6 +2491,11 @@ reg('sequence', 'Run several steps in a row on this session\'s client, in one ca
     let out, ok = true;
     try { out = await runStep(st); } catch (e) { ok = false; out = { error: e.message }; }
     if (out?.arrived === false) ok = false; // walk_to did not get there
+    if (ok && st.expect !== undefined) {
+      let why;
+      try { why = checkExpect(st.expect, out); } catch (e) { why = e.message; }
+      if (why) { ok = false; out = { ...out, error: why }; }
+    }
     if (st.screenshot !== undefined && ok) { try { shots.push({ label: typeof st.screenshot === 'string' ? st.screenshot : `step ${i + 1}`, img: await screenshotContent({ maxWidth: 960 }) }); } catch (e) { out = { error: e.message }; } }
     const row = { step: i + 1, do: st, ok, ms: Date.now() - ts, result: out };
     if (journalOk) {
