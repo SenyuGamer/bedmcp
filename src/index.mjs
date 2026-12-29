@@ -2219,9 +2219,18 @@ reg('release_input', 'Release every held key/button and stop movement.', {}, asy
 // --- inspecting
 // --- bots (simulated players of bedmcp's bot pack, on this session's server)
 // A request is a /scriptevent; the pack answers with one log line "BEDMCPBOT#<id> <json>".
+// Why the server's bot pack did not load, read from its log, or null.
+function botPackError(dir) {
+  const line = readLog(dir).map((l) => l.line).findLast((l) => /\bERR\b.*Plugin \[bedmcp bots\b/.test(l));
+  if (!line) return null;
+  if (/Beta APIs experiment is not enabled/i.test(line)) return 'the world lacks the Beta APIs experiment, which the bot pack needs: turn it on in the project\'s test world for bots and the journal (entities with details:true works without it)';
+  return `the bot pack did not load: ${line.slice(line.indexOf('Plugin ['))}`;
+}
 async function botCall(q, timeoutMs) {
   const s = await srv();
   if (cfg.bots === false) throw new Error('bots are off in bedmcp config ("bots": false)');
+  const broken = botPackError(s.dir);
+  if (broken) throw new Error(broken); // no point waiting for a pack that is not running
   const id = Math.random().toString(36).slice(2, 10);
   const from = readLog(s.dir).length;
   const body = JSON.stringify({ ...Object.fromEntries(Object.entries(q).filter(([, v]) => v !== undefined)), id });
@@ -2514,8 +2523,8 @@ reg('sequence', 'Run several steps in a row on this session\'s client, in one ca
   const g = await findGame();
   if (!g) throw new Error('this session\'s game is not running: dev_cycle first');
   const logFrom = readLog(s.dir).length;
-  let journalOk = true, cursor = 0;
-  try { cursor = (await botCall({ op: 'events_start', track: a.track, perfEvery: 20 }, 6000)).cursor; } catch (e) { journalOk = false; log('journal:', e.message); }
+  let journalOk = true, journalWhy = '', cursor = 0;
+  try { cursor = (await botCall({ op: 'events_start', track: a.track, perfEvery: 20 }, 6000)).cursor; } catch (e) { journalOk = false; journalWhy = e.message; log('journal:', e.message); }
   let beforeRecord = [];
   if (a.record) beforeRecord = await readyToRecord(g);
   if (a.record) await recorder.start({ name: a.name ?? 'sequence', seconds: 600, format: a.record === 'gif' ? 'gif' : 'mp4' });
@@ -2557,7 +2566,7 @@ reg('sequence', 'Run several steps in a row on this session\'s client, in one ca
   if (journalOk) { try { perf = await botCall({ op: 'tps', seconds: Math.min(60, Math.ceil((Date.now() - t0) / 1000)) }, 6000); } catch {} }
   await sleep(800); // give late script errors time to be printed
   const errors = readLog(s.dir).slice(logFrom).map((l) => l.line).filter((l) => /ERROR|\bERR\b|\[Scripting\].*(error|Error)|Exception/.test(l)).slice(-30);
-  const summary = { steps: a.steps.length, ran: results.length, failedAt: failed, seconds: +((Date.now() - t0) / 1000).toFixed(1), perf, serverErrors: errors.length ? errors : 'none', video, journal: journalOk ? 'on' : 'off (bot pack not answering: server_restart installs it)' };
+  const summary = { steps: a.steps.length, ran: results.length, failedAt: failed, seconds: +((Date.now() - t0) / 1000).toFixed(1), perf, serverErrors: errors.length ? errors : 'none', video, journal: journalOk ? 'on' : `off (${journalWhy})` };
   const full = { summary, results };
   const content = [{ type: 'text', text: a.detail ? JSON.stringify(full, null, 1) : sequenceReport(full, STEP_KEYS, a) }];
   for (const sh of shots) content.push({ type: 'text', text: `screenshot: ${sh.label}` }, sh.img);
