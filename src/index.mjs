@@ -746,6 +746,7 @@ async function serverStart({ timeoutMs = 180000 } = {}) {
     const backup = /copied fresh/.test(synced ?? '') ? null : backupWorld(s);
     const packsOn = [enablePacks(s), enableVariantPacks(s)].filter(Boolean).join('; ') || null;
     try { installBotPack(s); } catch (e) { log('bot pack:', e.message); }
+    try { installInspectPack(s); } catch (e) { log('inspect pack:', e.message); }
     // Never into the project itself (like the bot pack); off with "skins": false.
     if (cfg.skins !== false && !samePath(SOURCE_DIR, s.dir)) { try { installSkinMod(s.dir); } catch (e) { log('skin mod:', e.message); } }
     const out = await bedd(['server', 'start', s.name, '--json', '--timeout', String(Math.round(timeoutMs / 1000))], timeoutMs + 30000);
@@ -777,6 +778,32 @@ function installBotPack(s) {
   list.push({ pack_id: BOT_UUID, version: man.header.version });
   writeFileSync(listFile, JSON.stringify(list, null, 4));
   return 'bot pack installed';
+}
+
+// inspectpack/ (entity details): stable Script API, so it also runs in worlds without Beta APIs.
+function installInspectPack(s) {
+  if (resolve(SOURCE_DIR).toLowerCase() === resolve(s.dir).toLowerCase()) return;
+  const source = join(here, '..', 'inspectpack');
+  const { header } = readJson(join(source, 'manifest.json'));
+  const dst = join(s.dir, 'behavior_packs', 'bedmcp_inspect');
+  safeRm(dst);
+  cpSync(source, dst, { recursive: true });
+  const listFile = join(s.dir, 'worlds', levelName(s.dir), 'world_behavior_packs.json');
+  if (!existsSync(dirname(listFile))) return;
+  const list = (readJson(listFile) ?? []).filter((p) => p.pack_id !== header.uuid);
+  list.push({ pack_id: header.uuid, version: header.version });
+  writeFileSync(listFile, JSON.stringify(list, null, 4));
+}
+
+async function entityDetails(selector, player) {
+  const s = await srv();
+  const nonce = `n${Date.now()}`;
+  const from = readLog(s.dir).length;
+  const sent = await serverCommand(`execute as ${await target(player)} at @s as ${selector} run scriptevent bedmcp:inspect ${nonce}`, { waitMs: 2500 });
+  await sleep(500);
+  const rows = readLog(s.dir).slice(from).map((l) => l.line.split(`bedmcp-inspect ${nonce} `)[1]).filter(Boolean);
+  if (rows.length) return `${rows.length} entities${rows.length > 50 ? ', first 50' : ''}\n${rows.slice(0, 50).join('\n')}`;
+  return `no details. ${sent}\nIf the selector matches something, the inspect pack is not loaded: restart the server (server_restart).`;
 }
 
 const pidAlive = async (pid) => (await run('tasklist', ['/FI', `PID eq ${pid}`, '/NH'])).stdout.includes(String(pid));
@@ -2589,7 +2616,8 @@ reg('debug', 'Script debugger on this session\'s test server (the protocol of th
   }
 });
 
-reg('entities', 'List entities with position via the server ("querytarget"), around this session\'s player. selector example: @e[type=minecraft:zombie,r=30] or @e[family=mob]. Positions are relative to the player when r= is used.', { selector: z.string().optional(), player: z.string().optional() }, async ({ selector = '@e[r=32]', player }) => {
+reg('entities', 'List entities with position via the server ("querytarget"), around this session\'s player. selector example: @e[type=minecraft:zombie,r=30] or @e[family=mob]. Positions are relative to the player when r= is used. details:true gives one JSON line per entity with type, position, name, health [current, max], color, variant, baby/tamed/sheared/saddled, tags, effects and dynamic properties (works without Beta APIs).', { selector: z.string().optional(), player: z.string().optional(), details: z.boolean().optional() }, async ({ selector = '@e[r=32]', player, details }) => {
+  if (details) return text(await entityDetails(selector, player));
   return text(await serverCommand(`execute as ${await target(player)} at @s run querytarget ${selector}`, { waitMs: 2500 }));
 });
 reg('bedd_call', 'Escape hatch: send any Be.D.D. WebSocket op to this session\'s game with its fields (ping, world, ui, oreui, stack {view:true}, timescale, settings, tap, state ...).', { op: z.string(), fields: z.record(z.any()).optional() }, async ({ op, fields }) => {
