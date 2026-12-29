@@ -25,6 +25,7 @@ import { resizeGameWindow, restoreGameWindow } from './window.mjs';
 import { inputCall, stopInput } from './input.mjs';
 import { installSkinMod, writeSkin } from './skin.mjs';
 import { cameraPath, followPath, mouseSteps } from './camera.mjs';
+import { sequenceReport } from './sequence-report.mjs';
 import { createDebugger } from './debugger.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -2469,6 +2470,7 @@ reg('sequence', 'Run several steps in a row on this session\'s client, in one ca
   track: z.array(z.string()).optional().describe('entities whose positions the journal logs (types, names or ids)'),
   eventsPerStep: num.optional().describe('most events listed per step (default 25; counts are always complete)'),
   continueOnError: z.boolean().optional(),
+  detail: z.boolean().optional().describe('return the whole run as JSON (default: one line per step, full detail only for failed steps)'),
   closeScreens: z.boolean().optional().describe('walk_to steps press ESC on forms or menus that open on the way (default false: the step fails and names the screen)'),
 }, async (a) => {
   seqCloseScreens = !!a.closeScreens;
@@ -2515,7 +2517,8 @@ reg('sequence', 'Run several steps in a row on this session\'s client, in one ca
   await sleep(800); // give late script errors time to be printed
   const errors = readLog(s.dir).slice(logFrom).map((l) => l.line).filter((l) => /ERROR|\bERR\b|\[Scripting\].*(error|Error)|Exception/.test(l)).slice(-30);
   const summary = { steps: a.steps.length, ran: results.length, failedAt: failed, seconds: +((Date.now() - t0) / 1000).toFixed(1), perf, serverErrors: errors.length ? errors : 'none', video, journal: journalOk ? 'on' : 'off (bot pack not answering: server_restart installs it)' };
-  const content = [{ type: 'text', text: JSON.stringify({ summary, results }, null, 1) }];
+  const full = { summary, results };
+  const content = [{ type: 'text', text: a.detail ? JSON.stringify(full, null, 1) : sequenceReport(full, STEP_KEYS, a) }];
   for (const sh of shots) content.push({ type: 'text', text: `screenshot: ${sh.label}` }, sh.img);
   return { content };
 });
