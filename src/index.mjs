@@ -316,7 +316,10 @@ async function srv() {
 // every server start. Line numbers are the seq numbers of server_logs.
 function readLog(dir) {
   let raw = '';
-  try { raw = readFileSync(join(dir, cfg.server.log ?? 'logs\\latest.log'), 'utf8'); } catch { return []; }
+  // console.log has each line at once; latest.log is buffered and can lag by many seconds.
+  for (const file of cfg.server.log ? [cfg.server.log] : ['logs\\console.log', 'logs\\latest.log']) {
+    try { raw = readFileSync(join(dir, file), 'utf8'); break; } catch { /* not there: try the next */ }
+  }
   return raw.split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*m/g, '')).filter((l) => l.trim()).map((line, i) => ({ seq: i + 1, line }));
 }
 
@@ -1422,7 +1425,7 @@ reg('server_restart', 'Stop and start this session\'s server, optionally buildin
   return text({ build: b, variant: variantNote(), ...(await serverStart()) });
 });
 reg('server_command', 'Run a command on this session\'s server (as the server, full permissions) and return its output. Use "execute as <player> at @s run ..." to act as the player. Examples: "tp Steve 0 80 0", "querytarget @e[type=zombie,r=20]" (JSON with positions), "scriptevent ns:id msg", "reload" (scripts and functions).', { command: z.string(), waitMs: num.optional().describe('max ms to wait (default 2000)'), scriptLogs: z.boolean().optional().describe('also return [Scripting] log lines printed meanwhile') }, async ({ command, waitMs, scriptLogs }) => text(await serverCommand(command, { waitMs, scriptLogs })));
-reg('server_logs', 'Read this session\'s server log (logs/latest.log: the whole console, script logs included; it starts anew at every server start). Last N lines, optional regex filter, or only lines after a seq number (line number).', { lines: num.optional(), filter: z.string().optional(), sinceSeq: num.optional() }, async ({ lines = 80, filter, sinceSeq }) => {
+reg('server_logs', 'Read this session\'s server log (logs/console.log: the whole console, script logs included; it starts anew at every server start). Last N lines, optional regex filter, or only lines after a seq number (line number).', { lines: num.optional(), filter: z.string().optional(), sinceSeq: num.optional() }, async ({ lines = 80, filter, sinceSeq }) => {
   const s = await srv();
   let l = readLog(s.dir);
   const last = l.length;
@@ -1431,6 +1434,36 @@ reg('server_logs', 'Read this session\'s server log (logs/latest.log: the whole 
   l = l.slice(-lines);
   const up = await runningServer().catch(() => null);
   return text(`server=${s.name} running=${!!up} lastSeq=${last} players=${up ? (await onlinePlayers()).join(', ') || '-' : '-'}\n` + l.map((x) => `${x.seq}| ${x.line}`).join('\n'));
+});
+reg('wait_until', 'Wait until something happens on this session\'s server, instead of sleeping and checking again. With "command": run it again and again until it succeeds, or until its output matches "match" (e.g. command "testfor @e[type=item,r=5,x=0,y=80,z=0]"). Without "command": wait for a NEW server log line that matches "match" (script console logs are in the log; chat, say messages and command output are not). Needs no Beta APIs. For text on the client\'s screen use wait_for_screen.', {
+  command: z.string().optional(),
+  match: z.string().optional().describe('regular expression, not case sensitive'),
+  timeoutMs: num.optional().describe('default 30000, most 110000'),
+  everyMs: num.optional().describe('with command: pause between runs (default 1000, least 250)'),
+}, async ({ command, match, timeoutMs = 30000, everyMs = 1000 }) => {
+  if (!command && !match) return fail('wait_until: pass command, match, or both');
+  const re = match ? new RegExp(match, 'i') : null;
+  const s = await srv();
+  const started = Date.now();
+  const end = started + Math.min(timeoutMs, 110000);
+  let from = readLog(s.dir).length;
+  let last = '';
+  do {
+    if (command) {
+      last = await serverCommand(command, { waitMs: 1000 });
+      const [status, ...output] = last.split('\n');
+      if (re ? re.test(output.join('\n')) : status.startsWith('success=true')) return text(`after ${Date.now() - started} ms\n${last}`);
+    } else {
+      const log = readLog(s.dir);
+      if (log.length < from) from = 0; // the server restarted and began a new log
+      const hit = log.slice(from).find((l) => re.test(l.line));
+      if (hit) return text(`after ${Date.now() - started} ms\n${hit.seq}| ${hit.line}`);
+    }
+    await sleep(command ? Math.max(everyMs, 250) : 250);
+  } while (Date.now() < end);
+  return fail(command
+    ? `not met after ${Date.now() - started} ms. Last output:\n${last}`
+    : `no new log line matched in ${Date.now() - started} ms`);
 });
 reg('build_packs', 'Run the project build steps ("build" in bedmcp.json) in the project folder. Every session\'s server links to the project\'s dev packs, so other sessions get the build too (scripts on their next reload/restart).', {}, async () => text(await runBuild()));
 reg('world_import', 'Replace this session\'s server world with the project\'s current copy of it (level-name of the project). The server must be stopped; the replaced world is backed up first.', { ...variantArg }, async ({ variant: v }) => {
@@ -1781,6 +1814,52 @@ async function uiClickOnce(ref, button) {
   const r = await call('ui', { action: 'click', ref, ...(button ? { button } : {}) });
   return { changed: r.changed, target: r.target, screen: r.screen, view: r.view };
 }
+// The scroll view a control sits in (server forms mark it; Ore UI pages do not), and whether the
+// control's middle is inside it. A click on a clipped one is accepted by the game and hits nothing.
+function uiScrollView(byRef, node) {
+  let view = byRef.get(node?.parent);
+  while (view && !view.actions?.includes('scroll')) view = byRef.get(view.parent);
+  return view;
+}
+const uiOutside = (node, box) => {
+  const mid = node.bounds.y + node.bounds.h / 2;
+  return mid < box.bounds.y || mid > box.bounds.y + box.bounds.h;
+};
+async function uiClipped(ref, scope) {
+  const byRef = new Map((await uiNodes(scope)).map((n) => [n.ref, n]));
+  const node = byRef.get(ref);
+  const view = uiScrollView(byRef, node);
+  return !!(node?.bounds && view?.bounds && uiOutside(node, view));
+}
+// A control below or above what its list shows cannot be clicked ("occluded"). Scroll the nearest
+// ancestor that does not contain it until one does. Returns its ref, or null if scrolling cannot help.
+async function uiScrollIntoView(ref, scope) {
+  let was = null, lastY = null, still = 0;
+  // A form moves about 15 px per scroll whatever the notches, so a long list needs many steps.
+  for (let step = 0; step < 100; step++) {
+    const nodes = await uiNodes(scope);
+    const byRef = new Map(nodes.map((n) => [n.ref, n]));
+    const node = byRef.get(ref) ?? (was && nodes.find((n) => n.source?.path === was.path && n.name === was.name && n.text === was.text));
+    if (!node?.bounds) return null;
+    const mid = node.bounds.y + node.bounds.h / 2;
+    const view = uiScrollView(byRef, node);
+    let box = view ?? byRef.get(node.parent);
+    while (box && !(box.bounds && uiOutside(node, box))) box = view ? null : byRef.get(box.parent);
+    if (!box) return step ? node.ref : null;
+    still = node.bounds.y === lastY ? still + 1 : 0;
+    if (still === 3) return null; // scrolling moves nothing
+    lastY = node.bounds.y;
+    was = node.source?.path ? { path: node.source.path, name: node.name, text: node.text } : null;
+    ref = node.ref;
+    const off = mid - (box.bounds.y + box.bounds.h / 2);
+    // A form moves about 15 px per scroll whatever the notches, so send several before reading again.
+    const times = view ? Math.min(8, Math.max(1, Math.floor(Math.abs(off) / 20))) : 1;
+    const notches = view ? Math.sign(off) : Math.sign(off) * Math.max(1, Math.round(Math.abs(off) / 26));
+    for (let i = 0; i < times; i++) await call('ui', { action: 'scroll', ref: box.ref, notches });
+    await sleep(150);
+  }
+  return null;
+}
 async function uiClick({ ref, name, index = 0, button, scope }) {
   let lastError = null;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -1801,8 +1880,22 @@ async function uiClick({ ref, name, index = 0, button, scope }) {
       }
     }
     try {
-      const r = await uiClickOnce(target, button);
-      return { ...(target !== ref ? { clicked: target, ...(ref ? { insteadOf: ref } : {}) } : {}), ...(attempt ? { attempts: attempt + 1 } : {}), ...r };
+      let scrolled = false;
+      if (await uiClipped(target, scope)) {
+        const inView = await uiScrollIntoView(target, scope);
+        if (!inView) throw new Error(`ui_click: '${target}' is outside its list and could not be scrolled into view`);
+        target = inView;
+        scrolled = true;
+      }
+      const r = await uiClickOnce(target, button).catch(async (e) => {
+        if (e?.reply?.code !== 'occluded') throw e;
+        const inView = await uiScrollIntoView(target, scope);
+        if (!inView) throw e;
+        target = inView;
+        scrolled = true;
+        return uiClickOnce(target, button);
+      });
+      return { ...(scrolled ? { scrolled } : {}), ...(target !== ref ? { clicked: target, ...(ref ? { insteadOf: ref } : {}) } : {}), ...(attempt ? { attempts: attempt + 1 } : {}), ...r };
     } catch (e) {
       if (!isStale(e)) throw e;
       lastError = e;
@@ -1811,13 +1904,29 @@ async function uiClick({ ref, name, index = 0, button, scope }) {
   }
   throw new Error(`${lastError?.message}: the screen changed on every try (5); it may be refreshed faster than a click`);
 }
-reg('ui_read', 'Read the screen in front as text: controls with refs like [e1]. Covers menus, forms of the server (action/modal forms), chat, inventory screens. The HUD of in-game play is not read: use screenshot for that.', { find: z.string().optional(), ref: z.string().optional(), scope: z.string().optional(), maxNodes: num.optional() }, async (a) => {
+async function uiType(a) {
+  const scroll = async () => {
+    const ref = await uiScrollIntoView(a.ref);
+    return ref && call('ui', { action: 'setText', ...a, ref });
+  };
+  if (await uiClipped(a.ref)) {
+    const r = await scroll();
+    if (!r) throw new Error(`ui_type: '${a.ref}' is outside its list and could not be scrolled into view`);
+    return r;
+  }
+  return call('ui', { action: 'setText', ...a }).catch(async (e) => {
+    const r = e?.reply?.code === 'occluded' && await scroll();
+    if (!r) throw e;
+    return r;
+  });
+}
+reg('ui_read', 'Read the screen in front as text: controls with refs like [e1]. Covers menus, forms of the server (action/modal forms), chat, inventory screens. In game it reads the HUD text too (chat lines still showing, title, subtitle, action bar, sidebar).', { find: z.string().optional(), ref: z.string().optional(), scope: z.string().optional(), maxNodes: num.optional() }, async (a) => {
   const r = await call('ui', a);
   // Where each ref sits, so a click on a ref of a screen sent again since can find the control.
   if (!a.ref) await uiNodes(a.scope).then(rememberUi, () => {});
   return text(r.view ?? r);
 });
-reg('ui_click', 'Click a control by its ref from ui_read, or by name + index (the n-th clickable control with that name or text, read just before the click: for screens a script sends again and again, e.g. chest_grid_item slots of a refreshed form). A ref that went stale is found again at the same place of the layout. Returns what changed.', {
+reg('ui_click', 'Click a control by its ref from ui_read (one out of view in a list is scrolled to first), or by name + index (the n-th clickable control with that name or text, read just before the click: for screens a script sends again and again, e.g. chest_grid_item slots of a refreshed form). A ref that went stale is found again at the same place of the layout. Returns what changed.', {
   ref: z.string().optional(),
   name: z.string().optional().describe('instead of ref: a control name (e.g. "chest_grid_item") or a piece of its text'),
   index: num.optional().describe('with name: which of the matching controls, 0-based in screen order (default 0)'),
@@ -1828,7 +1937,7 @@ reg('ui_click', 'Click a control by its ref from ui_read, or by name + index (th
   return text(await uiClick(a));
 });
 reg('ui_type', 'Type into a text box by ref (clears it first), optionally press Enter.', { ref: z.string(), text: z.string(), submit: z.boolean().optional() }, async (a) => {
-  const r = await call('ui', { action: 'setText', ...a });
+  const r = await uiType(a);
   return text({ changed: r.changed, target: r.target, screen: r.screen, view: r.view });
 });
 reg('ui_scroll', 'Scroll a control by ref (positive = down).', { ref: z.string(), notches: num.optional() }, async (a) => text(await call('ui', { action: 'scroll', ...a })));
@@ -2013,6 +2122,9 @@ function padReport(s = {}) {
 async function serverInput() {
   if (cfg.bots === false) return 'unknown: bots are off in bedmcp config, and the bot pack reads it';
   try {
+    // A pack that never loaded cannot answer: say so at once instead of waiting 4 s.
+    const log = readLog((await srv()).dir);
+    if (!log.some((l) => l.line.includes('BEDMCPBOT#load'))) return 'unknown: the bot pack is not in the server log (server not started, or the world lacks the Beta APIs experiment)';
     // Without a known player name, the only real player on the server is the one.
     const r = await botCall({ op: 'input', player: me.player ?? undefined }, 4000);
     const p = r.players?.length === 1 ? r.players[0] : null;
@@ -2400,8 +2512,8 @@ reg('sequence', 'Run several steps in a row on this session\'s client, in one ca
   if (video && beforeRecord.length) video = { ...video, before: beforeRecord };
   let perf = null;
   if (journalOk) { try { perf = await botCall({ op: 'tps', seconds: Math.min(60, Math.ceil((Date.now() - t0) / 1000)) }, 6000); } catch {} }
-  await sleep(800); // LeviLamina buffers latest.log a little
-  const errors = readLog(s.dir).slice(logFrom).map((l) => l.line).filter((l) => /ERROR|ERR\]|\[Scripting\].*(error|Error)|Exception/.test(l)).slice(-30);
+  await sleep(800); // give late script errors time to be printed
+  const errors = readLog(s.dir).slice(logFrom).map((l) => l.line).filter((l) => /ERROR|\bERR\b|\[Scripting\].*(error|Error)|Exception/.test(l)).slice(-30);
   const summary = { steps: a.steps.length, ran: results.length, failedAt: failed, seconds: +((Date.now() - t0) / 1000).toFixed(1), perf, serverErrors: errors.length ? errors : 'none', video, journal: journalOk ? 'on' : 'off (bot pack not answering: server_restart installs it)' };
   const content = [{ type: 'text', text: JSON.stringify({ summary, results }, null, 1) }];
   for (const sh of shots) content.push({ type: 'text', text: `screenshot: ${sh.label}` }, sh.img);
