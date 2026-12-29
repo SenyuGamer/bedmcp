@@ -2081,6 +2081,7 @@ reg('move', 'Walk with the client for a time: x = strafe (-1..1, +1 = left), z =
 // (seen 2026-11-26 while recording): fall back to the key and check the selected slot.
 reg('hotbar', 'Select a hotbar slot 0..8.', { slot: num }, async ({ slot }) => text(await selectSlot(slot)));
 reg('mouse_button', 'Attack/use/pick on what the crosshair targets (attack and use are a mouse click at the crosshair, which hits and uses entities too): click (press and release; holdTicks to hold longer, 20 ticks = 1 s), or down/up to hold.', { button: z.enum(['attack', 'use', 'pick']), action: z.enum(['click', 'down', 'up']).optional(), holdTicks: num.optional() }, async ({ button, action = 'click', holdTicks }) => {
+  if (action !== 'up') await clearScreen(false); // a click into an open screen would do nothing in the world
   if (action !== 'click') return text(await pressButton(button, action));
   return text(await clickButton(button, holdTicks));
 });
@@ -2187,15 +2188,9 @@ reg('gamepad', 'Press buttons, move sticks and pull triggers on a virtual Xbox 3
 });
 
 
-reg('client_chat', 'Send a chat line or a /command FROM THE CLIENT (as the player, with the player\'s permissions) by opening chat and typing. Use server_command when you want output.', { message: z.string() }, async ({ message }) => {
-  await call('key', { key: 'T' });
-  await sleep(400);
-  await call('text', { text: message });
-  await sleep(150);
-  await call('key', { key: 'ENTER' });
-  await sleep(500);
-  // Bedrock keeps the chat open after sending: close it so the game takes input again.
-  // ESC does nothing while its text box has focus; its exit button ("Salir"/"Atrás"/"Back") does.
+// Bedrock keeps the chat open after sending: close it so the game takes input again.
+// ESC does nothing while its text box has focus; its exit button ("Salir"/"Atrás"/"Back") does.
+async function closeChat() {
   try {
     const view = (await call('ui', { timeoutMs: 1500 })).view ?? '';
     if (/screen chat_screen/.test(view)) {
@@ -2205,6 +2200,18 @@ reg('client_chat', 'Send a chat line or a /command FROM THE CLIENT (as the playe
       await sleep(300);
     }
   } catch {}
+}
+async function sendChat(message) {
+  await call('key', { key: 'T' });
+  await sleep(400);
+  await call('text', { text: message });
+  await sleep(150);
+  await call('key', { key: 'ENTER' });
+  await sleep(500);
+  await closeChat();
+}
+reg('client_chat', 'Send a chat line or a /command FROM THE CLIENT (as the player, with the player\'s permissions) by opening chat and typing. Use server_command when you want output.', { message: z.string() }, async ({ message }) => {
+  await sendChat(message);
   return text('sent (chat closed again)');
 });
 reg('release_input', 'Release every held key/button and stop movement.', {}, async () => text(await call('release')));
@@ -2342,7 +2349,9 @@ async function clearScreen(close) {
   const w = await worldState();
   if (!(w.showingMenu || (w.topScreen && !/hud_screen/.test(w.topScreen)))) return null;
   if (!close) throw new Error(`a screen is open (${w.topScreen}): close it first (key ESC, or ui_read + ui_click), or pass closeScreens`);
-  await call('key', { key: 'ESC' }); await sleep(400);
+  // ESC does not close the chat while its text box has focus.
+  if (/chat_screen/.test(w.topScreen ?? '')) await closeChat();
+  else { await call('key', { key: 'ESC' }); await sleep(400); }
   return w.topScreen;
 }
 async function clientAttack(t, count = 1, gapMs = 450, close = false) {
@@ -2481,7 +2490,7 @@ async function runStep(st) {
     case 'ui_click': return call('ui', { action: 'click', ref: v });
     case 'key': return call('key', typeof v === 'string' ? { key: v } : v);
     case 'command': return { output: await serverCommand(v, { waitMs: st.waitMs ?? 1500 }) };
-    case 'chat': { await call('key', { key: 'T' }); await sleep(400); await call('text', { text: v }); await sleep(150); await call('key', { key: 'ENTER' }); return { said: v }; }
+    case 'chat': { await clearScreen(seqCloseScreens); await sendChat(v); return { said: v }; }
     case 'bot': return botCall(v, v.op === 'move' && v.wait ? (v.timeoutSec ?? 20) * 1000 + 5000 : 15000);
     case 'hotbar': return selectSlot(v);
     case 'jump': return call('input', { jump: true, ttlMs: 200 });
